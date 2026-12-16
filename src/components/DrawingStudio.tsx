@@ -76,6 +76,7 @@ export function DrawingStudio({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorInfo, setErrorInfo] = useState<{ message: string; expired?: boolean } | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false);
+  const [showCancelConfirm, setShowCancelConfirm] = useState<boolean>(false);
   const [caption, setCaption] = useState<string>("");
   const [activeStamp, setActiveStamp] = useState<string>(FUN_STAMPS[0]);
   const [pendingTextCoord, setPendingTextCoord] = useState<{ x: number; y: number } | null>(null);
@@ -186,6 +187,15 @@ export function DrawingStudio({
     emitLivePreview(true, false);
   }, [emitLivePreview, syncHistoryMeta]);
 
+  const handleRequestCancel = useCallback(() => {
+    if (submitting) return;
+    if (historyIndexRef.current > 0 || caption.trim().length > 0) {
+      setShowCancelConfirm(true);
+      return;
+    }
+    void onCancel();
+  }, [caption, onCancel, submitting]);
+
   const handleConfirmClear = useCallback(() => {
     const canvas = baseCanvasRef.current;
     const ctx = canvas?.getContext("2d", { willReadFrequently: true });
@@ -247,6 +257,10 @@ export function DrawingStudio({
         if (event.key === "Escape") setShowClearConfirm(false);
         return;
       }
+      if (showCancelConfirm) {
+        if (event.key === "Escape") setShowCancelConfirm(false);
+        return;
+      }
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
@@ -279,7 +293,7 @@ export function DrawingStudio({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleRedo, handleUndo, showClearConfirm]);
+  }, [handleRedo, handleUndo, showCancelConfirm, showClearConfirm]);
 
   const toCanvasCoords = (event: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } => {
     const canvas = previewCanvasRef.current ?? baseCanvasRef.current;
@@ -609,7 +623,7 @@ export function DrawingStudio({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void onCancel()}
+            onClick={handleRequestCancel}
             disabled={submitting}
             className="wall-btn cursor-pointer bg-[#FFF7E8] px-3 py-1.5 text-xs font-bold text-[#1F2430] disabled:opacity-50 sm:text-sm"
           >
@@ -1061,6 +1075,46 @@ export function DrawingStudio({
               </button>
             </div>
           </form>
+        </div>
+      ) : null}
+
+      {/* Cancel Confirmation Dialog */}
+      {showCancelConfirm ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F2430]/50 p-4">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="cancel-confirm-title"
+            data-testid="cancel-confirm-dialog"
+            className="w-full max-w-xs rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8] p-4 shadow-[6px_6px_0_#1F2430]"
+          >
+            <h3 id="cancel-confirm-title" className="font-heading text-lg font-bold">
+              আঁকা বাতিল করতে নিশ্চিত?
+            </h3>
+            <p className="mt-1 text-xs text-[#1F2430]/80">
+              এখন বের হয়ে গেলে তোমার আঁকা ছবিটি হারিয়ে যাবে।
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCancelConfirm(false)}
+                className="wall-btn cursor-pointer bg-[#FFF7E8] px-3 py-1.5 text-xs font-bold"
+              >
+                না, আঁকতে থাকো
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCancelConfirm(false);
+                  void onCancel();
+                }}
+                data-testid="confirm-cancel-btn"
+                className="wall-btn cursor-pointer bg-[#FF6B4A] px-3 py-1.5 text-xs font-bold text-white"
+              >
+                হ্যাঁ, বাতিল করো
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
 

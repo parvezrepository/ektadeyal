@@ -13,6 +13,7 @@ import {
   TileCache,
   cameraForTile,
   clampZoom,
+  findRecommendedFreeSpot,
   floodFillPixels,
   declusterRemoteAvatars,
   getDhakaDateString,
@@ -134,6 +135,15 @@ describe("Wall viewport, flat pitch, cache & Dhaka date", () => {
   it("formats Asia/Dhaka date accurately across UTC midnight", () => {
     expect(getDhakaDateString(new Date("2026-12-16T18:30:00Z"))).toBe("2026-12-17");
     expect(getDhakaDateString(new Date("2026-12-16T17:59:59Z"))).toBe("2026-12-16");
+  });
+
+  it("lands visitors on a free spot right next to drawings without overlapping", () => {
+    expect(findRecommendedFreeSpot(new Set())).toEqual({ x: 0, y: 0 });
+    expect(findRecommendedFreeSpot(new Set(["0,-1"]))).toEqual({ x: 0, y: 0 });
+    expect(findRecommendedFreeSpot(new Set(["0,0"]))).toEqual({ x: 0, y: 1 });
+    const nearRemote = findRecommendedFreeSpot(new Set(["5,3"]));
+    expect(Math.abs(nearRemote.x - 5) + Math.abs(nearRemote.y - 3)).toBe(1);
+    expect(`${nearRemote.x},${nearRemote.y}`).not.toBe("5,3");
   });
 });
 

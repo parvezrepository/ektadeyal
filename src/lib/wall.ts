@@ -266,43 +266,79 @@ export interface SubmitResponse {
 }
 
 /**
- * Finds the nearest spacious free coordinate (with an empty 3x3 surrounding zone)
- * so new visitors always land on clean, drawable free wall instead of on top of drawings.
+ * Finds the nearest empty coordinate directly adjacent to existing artwork
+ * (preferring vertical neighbors so drawings stay centered even on narrow phones)
+ * without ever overlapping an occupied tile.
  */
 export function findRecommendedFreeSpot(occupied: Set<string>): { x: number; y: number } {
   if (occupied.size === 0) return { x: 0, y: 0 };
 
-  const isAreaClear = (cx: number, cy: number, radius: number) => {
-    for (let dy = -radius; dy <= radius; dy++) {
-      for (let dx = -radius; dx <= radius; dx++) {
-        if (occupied.has(`${cx + dx},${cy + dy}`)) return false;
-      }
-    }
-    return true;
-  };
+  const hasAdjacentDrawing = (cx: number, cy: number) =>
+    occupied.has(`${cx},${cy + 1}`) ||
+    occupied.has(`${cx},${cy - 1}`) ||
+    occupied.has(`${cx + 1},${cy}`) ||
+    occupied.has(`${cx - 1},${cy}`);
 
-  if (isAreaClear(0, 0, 1)) return { x: 0, y: 0 };
+  // If (0,0) is free and right beside at least one drawing, stay centered at (0,0)
+  if (!occupied.has("0,0") && hasAdjacentDrawing(0, 0)) {
+    return { x: 0, y: 0 };
+  }
 
-  for (let r = 1; r <= 48; r++) {
+  // Prefer vertical neighbors (0, ±1) first so adjacent art stays centered on narrow mobile screens
+  const preferredDirs: readonly [number, number][] = [
+    [0, 1],
+    [0, -1],
+    [1, 0],
+    [-1, 0],
+  ];
+  for (const [dx, dy] of preferredDirs) {
+    if (!occupied.has(`${dx},${dy}`) && hasAdjacentDrawing(dx, dy)) return { x: dx, y: dy };
+  }
+
+  const ringCoords = (r: number): [number, number][] => {
+    const coords: [number, number][] = [];
     for (let dx = -r; dx <= r; dx++) {
-      for (const dy of [-r, r]) {
-        if (isAreaClear(dx, dy, 1)) return { x: dx === 0 ? 0 : dx, y: dy === 0 ? 0 : dy };
-      }
+      coords.push([dx, r], [dx, -r]);
     }
     for (let dy = -r + 1; dy <= r - 1; dy++) {
-      for (const dx of [-r, r]) {
-        if (isAreaClear(dx, dy, 1)) return { x: dx === 0 ? 0 : dx, y: dy === 0 ? 0 : dy };
+      coords.push([r, dy], [-r, dy]);
+    }
+    return coords;
+  };
+
+  // Pass 1: nearest empty tile adjacent to an existing drawing
+  for (let r = 1; r <= 48; r++) {
+    for (const [rawX, rawY] of ringCoords(r)) {
+      const x = rawX === 0 ? 0 : rawX;
+      const y = rawY === 0 ? 0 : rawY;
+      if (!occupied.has(`${x},${y}`) && hasAdjacentDrawing(x, y)) {
+        return { x, y };
       }
     }
   }
 
-  for (let r = 1; r <= 64; r++) {
-    for (let dx = -r; dx <= r; dx++) {
-      for (const dy of [-r, r]) {
-        if (!occupied.has(`${dx},${dy}`)) return { x: dx === 0 ? 0 : dx, y: dy === 0 ? 0 : dy };
-      }
+  // Pass 2: if all drawings are far from (0,0), land directly beside the first occupied tile
+  for (const key of occupied) {
+    const [oxStr, oyStr] = key.split(",");
+    const ox = Number(oxStr);
+    const oy = Number(oyStr);
+    if (!Number.isFinite(ox) || !Number.isFinite(oy)) continue;
+    for (const [dx, dy] of preferredDirs) {
+      const x = ox + dx === 0 ? 0 : ox + dx;
+      const y = oy + dy === 0 ? 0 : oy + dy;
+      if (!occupied.has(`${x},${y}`)) return { x, y };
     }
   }
+
+  // Fallback: any nearest empty tile from origin
+  for (let r = 1; r <= 64; r++) {
+    for (const [rawX, rawY] of ringCoords(r)) {
+      const x = rawX === 0 ? 0 : rawX;
+      const y = rawY === 0 ? 0 : rawY;
+      if (!occupied.has(`${x},${y}`)) return { x, y };
+    }
+  }
+
   return { x: 0, y: 0 };
 }
 
