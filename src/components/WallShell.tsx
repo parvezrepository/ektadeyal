@@ -51,10 +51,13 @@ const TileDetailSheet = dynamic(
 );
 
 const IDENTITY_STORAGE_KEY = "ekta_deyal_identity_v1";
-const POLL_IDLE_MS = 10_000;
-const POLL_ACTIVE_LOCK_MS = 2_000;
+const POLL_IDLE_MS = 15_000;
+const POLL_ACTIVE_LOCK_MS = 4_000;
 const DRAG_THRESHOLD_PX = 6;
-const VIEWPORT_DEBOUNCE_MS = 180;
+const VIEWPORT_DEBOUNCE_MS = 300;
+const AVATAR_HEARTBEAT_MS = 18_000;
+const AVATAR_MOVE_THROTTLE_MS = 250;
+const HTTP_PREVIEW_THROTTLE_MS = 900;
 
 function boundsKey(bounds: TilesQueryBounds): string {
   return `${bounds.minX},${bounds.maxX},${bounds.minY},${bounds.maxY}`;
@@ -1085,29 +1088,28 @@ export function WallShell() {
       }
     } catch {}
 
-    const timer = window.setTimeout(
-      () => {
-        if (!identityRef.current || hasCached) {
-          if (hasCached && identityRef.current) {
-            fetch("/api/artists/me", { headers: { "X-Artist-Token": identityRef.current.token } })
-              .then(async (res) => {
-                if (res.ok) {
-                  const me = (await res.json()) as ArtistIdentity & { todayDhaka?: string };
-                  if (me.todayDhaka) setTodayDhaka(me.todayDhaka);
-                  persistIdentity({ ...identityRef.current!, ...me, recoveryCode: identityRef.current!.recoveryCode });
-                } else if (res.status === 401) {
-                  identityRef.current = null;
-                  void ensureIdentity().catch(() => undefined);
-                }
-              })
-              .catch(() => undefined);
-          } else {
-            void ensureIdentity().catch(() => undefined);
+    // Skip eager POST /api/artists for read-only visitors; ensureIdentity() creates one on first draw/react/report.
+    if (!hasCached || !identityRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      const cached = identityRef.current;
+      if (!cached) return;
+      fetch("/api/artists/me", { headers: { "X-Artist-Token": cached.token } })
+        .then(async (res) => {
+          if (res.ok) {
+            const me = (await res.json()) as ArtistIdentity & { todayDhaka?: string };
+            if (me.todayDhaka) setTodayDhaka(me.todayDhaka);
+            persistIdentity({ ...identityRef.current!, ...me, recoveryCode: identityRef.current!.recoveryCode });
+          } else if (res.status === 401) {
+            identityRef.current = null;
+            setIdentity(null);
+            try {
+              window.localStorage.removeItem(IDENTITY_STORAGE_KEY);
+            } catch {}
           }
-        }
-      },
-      hasCached ? 150 : 350,
-    );
+        })
+        .catch(() => undefined);
+    }, 150);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1315,7 +1317,7 @@ export function WallShell() {
           sendAvatarNetworkRef.current({ ...myAvatarRef.current, ts: Date.now() }, true);
         }
         pingTimer = window.setInterval(() => {
-          if (socket?.readyState === WebSocket.OPEN) socket.send("ping");
+          if (!document.hidden && socket?.readyState === WebSocket.OPEN) socket.send("ping");
         }, 25_000);
       });
 
@@ -1357,13 +1359,14 @@ export function WallShell() {
     };
   }, [wsAvailable, applyRealtimeEvent]);
 
-  // Adaptive polling fallback: 2s when someone is live-drawing nearby, 10s when idle
+  // Adaptive polling fallback: 4s when someone is live-drawing nearby, 15s when idle (paused while tab hidden)
   useEffect(() => {
     if (wsConnected) return;
     const delay = hasVisibleLocked ? POLL_ACTIVE_LOCK_MS : POLL_IDLE_MS;
-    const id = window.setInterval(() => {
+    const pollNow = () => {
+      if (document.hidden) return;
       setPollRevision((r) => r + 1);
-      if (identityRef.current?.lastDrewDate) {
+      if (identityRef.current && identityRef.current.lastDrewDate === todayDhaka) {
         fetch("/api/artists/me", { headers: { "X-Artist-Token": identityRef.current.token } })
           .then(async (res) => {
             if (!res.ok) return;
@@ -1375,9 +1378,17 @@ export function WallShell() {
           })
           .catch(() => undefined);
       }
-    }, delay);
-    return () => window.clearInterval(id);
-  }, [wsConnected, hasVisibleLocked, persistIdentity]);
+    };
+    const id = window.setInterval(pollNow, delay);
+    const onVisible = () => {
+      if (!document.hidden) pollNow();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [wsConnected, hasVisibleLocked, todayDhaka, persistIdentity]);
 
   // Automatic 00:00 (Asia/Dhaka) daily reset
   useEffect(() => {
@@ -1413,7 +1424,7 @@ export function WallShell() {
 
   const sendAvatarNetwork = useCallback((avatar: AvatarState, force = false) => {
     const now = Date.now();
-    if (!force && now - lastAvatarNetSentRef.current < 120) return;
+    if (!force && now - lastAvatarNetSentRef.current < AVATAR_MOVE_THROTTLE_MS) return;
     lastAvatarNetSentRef.current = now;
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       try {
@@ -1468,16 +1479,17 @@ export function WallShell() {
     [normalizeRemoteAvatar],
   );
 
-  // Presence heartbeat & instant re-announce when tab regains focus/visibility
+  // Presence heartbeat (skipped while tab hidden) & instant re-announce when tab regains focus/visibility
   useEffect(() => {
     if (!showPencil) return;
     const announceNow = () => {
+      if (document.hidden) return;
       if (myAvatarRef.current) {
         sendAvatarNetwork({ ...myAvatarRef.current, ts: Date.now() }, true);
       }
     };
     const announceTimer = window.setTimeout(announceNow, 80);
-    const keepAlive = window.setInterval(announceNow, 5_000);
+    const keepAlive = window.setInterval(announceNow, AVATAR_HEARTBEAT_MS);
     const onVisChange = () => {
       if (!document.hidden) announceNow();
     };
@@ -1564,9 +1576,11 @@ export function WallShell() {
     return () => window.clearInterval(interval);
   }, []);
 
-  // Broadcast avatar_leave when leaving tab
+  // Broadcast avatar_leave when leaving tab (only needed in HTTP fallback; WS close handles cleanup in WallRoom)
   useEffect(() => {
     const onPageHide = () => {
+      if (!showPencilRef.current) return;
+      if (wsRef.current?.readyState === WebSocket.OPEN) return;
       const id = myAvatarRef.current?.id;
       if (!id) return;
       try {
@@ -1995,7 +2009,7 @@ export function WallShell() {
       }
 
       const now = Date.now();
-      if (now - lastHttpPreviewRef.current < 650) return;
+      if (now - lastHttpPreviewRef.current < HTTP_PREVIEW_THROTTLE_MS) return;
       lastHttpPreviewRef.current = now;
       void fetch("/api/tiles/preview", {
         method: "POST",

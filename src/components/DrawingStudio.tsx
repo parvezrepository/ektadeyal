@@ -143,7 +143,7 @@ export function DrawingStudio({
     const base = baseCanvasRef.current;
     if (!fn || !base) return;
     const now = performance.now();
-    if (!force && now - lastPreviewSentRef.current < 260) return;
+    if (!force && now - lastPreviewSentRef.current < 750) return;
     lastPreviewSentRef.current = now;
 
     if (!liveThumbRef.current) {
