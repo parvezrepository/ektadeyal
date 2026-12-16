@@ -32,9 +32,9 @@ Open the link, pick any empty spot on a shared wall, draw together in real time,
 
 ## Visual Preview
 
-| Live Wall · Walking Avatars & Live Chat | 5-Minute Drawing Studio | Timelapse Growth & Themes |
-| :---: | :---: | :---: |
-| ![Live Collaborative Wall](./docs/screenshots/wall.png) | ![Interactive Drawing Studio](./docs/screenshots/studio.png) | ![Timelapse Replay](./docs/screenshots/timelapse.png) |
+| Live Wall · Walking Avatars & Live Chat | 5-Minute Drawing Studio |
+| :---: | :---: |
+| ![Live Collaborative Wall](./docs/screenshots/wall.png) | ![Interactive Drawing Studio](./docs/screenshots/studio.png) |
 
 ---
 

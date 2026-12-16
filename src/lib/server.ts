@@ -215,8 +215,17 @@ export function buildTileImageUrl(x: number, y: number, r2PublicUrl?: string, ve
   return version ? `${base}?v=${encodeURIComponent(version)}` : base;
 }
 
+function encodeBase64Png(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return `data:image/png;base64,${btoa(binary)}`;
+}
+
 function appendVersionIfMissing(url: string, version: string): string {
-  if (!url || !version || url.includes("?v=") || url.includes("&v=")) return url;
+  if (!url || !version || url.startsWith("data:") || url.includes("?v=") || url.includes("&v=")) return url;
   return `${url}${url.includes("?") ? "&" : "?"}v=${encodeURIComponent(version)}`;
 }
 
@@ -765,14 +774,17 @@ export class D1WallStore implements WallStore {
     }
 
     const r2Key = `${x}_${y}.png`;
+    const drawingId = crypto.randomUUID();
+    let imageUrl: string;
     if (this.bucket) {
       await this.bucket.put(r2Key, cleanPng, {
         httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
       });
+      imageUrl = buildTileImageUrl(x, y, this.r2PublicUrl, drawingId.slice(0, 8));
+    } else {
+      // Persist PNG inline in D1 when R2 is not yet enabled on the Cloudflare account
+      imageUrl = encodeBase64Png(cleanPng);
     }
-
-    const drawingId = crypto.randomUUID();
-    const imageUrl = buildTileImageUrl(x, y, this.r2PublicUrl, drawingId.slice(0, 8));
 
     try {
       await this.db.batch([
@@ -919,9 +931,18 @@ export class D1WallStore implements WallStore {
   }
 
   async getTileImage(key: string): Promise<Uint8Array | null> {
-    if (!this.bucket) return null;
-    const obj = await this.bucket.get(key);
-    return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+    if (this.bucket) {
+      const obj = await this.bucket.get(key);
+      return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+    }
+    const match = /^(-?\d+)_(-?\d+)\.png$/.exec(key);
+    if (!match) return null;
+    const row = await this.db
+      .prepare("SELECT image_url FROM drawings WHERE tile_x = ? AND tile_y = ? AND is_hidden = 0 LIMIT 1")
+      .bind(Number(match[1]), Number(match[2]))
+      .first<{ image_url: string }>();
+    if (!row?.image_url?.startsWith("data:image/png;base64,")) return null;
+    return decodeBase64Png(row.image_url);
   }
 
   async checkAdminRateLimit(clientKey: string, now: Date = new Date()): Promise<void> {

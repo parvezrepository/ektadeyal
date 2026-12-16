@@ -23,17 +23,14 @@ class_name = "WallRoom"
 tag = "v1"
 new_sqlite_classes = ["WallRoom"]
 
-# Persistent storage (D1 + R2):
-# Create them once in Cloudflare (`npx wrangler d1 create ekta-deyal-db` and
-# `npx wrangler r2 bucket create ekta-deyal-tiles`), apply `migrations/` to D1,
-# then uncomment both blocks below with your real D1 database_id.
-# Without these bindings, the Worker still deploys cleanly using in-memory fallback.
-#
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "ekta-deyal-db"
-# database_id = "<YOUR_D1_DATABASE_ID>"
-# migrations_dir = "migrations"
+[[d1_databases]]
+binding = "DB"
+database_name = "ekta-deyal-db"
+database_id = "90d90bfa-f9c5-4179-bfdb-a0f5a279d919"
+migrations_dir = "migrations"
+
+# Optional R2 bucket for faster CDN tile image delivery (requires enabling R2 in Cloudflare Dashboard).
+# Without R2, drawings are stored safely inside D1 as base64 PNGs so everything still persists.
 #
 # [[r2_buckets]]
 # binding = "TILES_BUCKET"
