@@ -1,0 +1,20 @@
+# Apache / cPanel security guard for Ekta Deyal project root
+Options -Indexes
+
+<IfModule mod_authz_core.c>
+  <FilesMatch "^(\.env|\.git|package(-lock)?\.json|wrangler\.toml|tsconfig\.json|.*config\.(ts|mjs)|.*\.md|.*\.sql|server\.js)$">
+    Require all denied
+  </FilesMatch>
+</IfModule>
+
+<IfModule !mod_authz_core.c>
+  <FilesMatch "^(\.env|\.git|package(-lock)?\.json|wrangler\.toml|tsconfig\.json|.*config\.(ts|mjs)|.*\.md|.*\.sql|server\.js)$">
+    Order allow,deny
+    Deny from all
+  </FilesMatch>
+</IfModule>
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule ^(src|scripts|migrations|functions|worker|tests|docs|node_modules|\.next|\.git)(/|$) - [F,L]
+</IfModule>

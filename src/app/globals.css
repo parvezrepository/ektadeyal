@@ -1,0 +1,190 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cream: #FFF7E8;
+  --color-ink: #1F2430;
+  --color-coral: #FF6B4A;
+  --color-teal: #0E9594;
+  --color-sunny: #FFC53D;
+
+  --font-heading: "Fredoka", "Hind Siliguri", ui-rounded, system-ui, sans-serif;
+  --font-body: "Plus Jakarta Sans", "Hind Siliguri", system-ui, sans-serif;
+
+  --animate-frontier-pulse: frontier-pulse 2.4s ease-in-out infinite;
+  --animate-tile-pop: tile-pop 420ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+:root {
+  --wall-cream: #FFF7E8;
+  --wall-ink: #1F2430;
+  --wall-coral: #FF6B4A;
+  --wall-teal: #0E9594;
+  --wall-sunny: #FFC53D;
+}
+
+html,
+body {
+  background-color: #FFF7E8;
+  color: #1F2430;
+  font-family: var(--font-body);
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-heading {
+  font-family: var(--font-heading);
+}
+
+.wall-card {
+  border: 2px solid #1F2430;
+  border-radius: 1rem;
+  box-shadow: 4px 4px 0 #1F2430;
+}
+
+.wall-btn {
+  border: 2px solid #1F2430;
+  border-radius: 1rem;
+  box-shadow: 4px 4px 0 #1F2430;
+  transition: transform 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+
+.wall-btn:hover {
+  transform: translate(-1px, -1px);
+}
+
+.wall-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 #1F2430;
+}
+
+@keyframes frontier-pulse {
+  0%,
+  100% {
+    opacity: 0.72;
+    box-shadow: 0 0 0 0 rgba(255, 197, 61, 0.25);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 0 5px rgba(255, 197, 61, 0.22);
+  }
+}
+
+/* Realistic wall themes refine UI plaques away from heavy cartoon sticker shadows */
+[data-wall-theme]:not([data-wall-theme="playful"]) .wall-card,
+[data-wall-theme]:not([data-wall-theme="playful"]) .wall-btn {
+  border-width: 1.5px;
+  border-color: rgba(31, 36, 48, 0.22);
+  box-shadow: 0 6px 20px rgba(31, 36, 48, 0.12);
+}
+
+[data-wall-theme]:not([data-wall-theme="playful"]) .wall-btn:active {
+  transform: translateY(1px);
+  box-shadow: 0 3px 10px rgba(31, 36, 48, 0.12);
+}
+
+@keyframes tile-pop {
+  0% {
+    opacity: 0.25;
+    transform: scale(0.62);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pencil-bob {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(2deg);
+  }
+}
+
+@keyframes pencil-sprint-bob {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(8deg) scale(1.04);
+  }
+  50% {
+    transform: translateY(-7px) rotate(13deg) scale(1.06);
+  }
+}
+
+@keyframes pencil-leg-a {
+  0%,
+  100% {
+    transform: rotate(-18deg);
+  }
+  50% {
+    transform: rotate(22deg);
+  }
+}
+
+@keyframes pencil-leg-b {
+  0%,
+  100% {
+    transform: rotate(22deg);
+  }
+  50% {
+    transform: rotate(-18deg);
+  }
+}
+
+.animate-pencil-walk {
+  animation: pencil-bob 0.36s ease-in-out infinite;
+}
+
+.animate-pencil-sprint {
+  animation: pencil-sprint-bob 0.18s ease-in-out infinite;
+}
+
+.animate-pencil-leg-a {
+  transform-origin: 50% 0%;
+  animation: pencil-leg-a 0.34s linear infinite;
+}
+
+.animate-pencil-leg-b {
+  transform-origin: 50% 0%;
+  animation: pencil-leg-b 0.34s linear infinite;
+}
+
+.wall-3d-stage {
+  box-shadow:
+    inset 0 90px 140px -60px rgba(255, 250, 236, 0.72),
+    inset 0 -90px 130px -55px rgba(31, 36, 48, 0.34),
+    inset 70px 0 110px -65px rgba(31, 36, 48, 0.18),
+    inset -70px 0 110px -65px rgba(31, 36, 48, 0.18);
+}
+
+/* Prevent iOS/Android browser auto-zoom when focusing inputs/chat on touch devices */
+@media (hover: none), (pointer: coarse), (max-width: 768px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-frontier-pulse,
+  .animate-tile-pop,
+  .animate-pencil-walk,
+  .animate-pencil-sprint,
+  .animate-pencil-leg-a,
+  .animate-pencil-leg-b {
+    animation: none;
+  }
+}

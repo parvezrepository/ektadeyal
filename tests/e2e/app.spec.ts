@@ -1,0 +1,385 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function waitForWallReady(page: Page) {
+  await expect(page.getByText("একটা দেয়াল")).toBeVisible();
+  await expect(page.getByText(/এখন পর্যন্ত \d+টা ছবি, \d+ জন শিল্পী/)).toBeVisible({
+    timeout: 15_000,
+  });
+}
+
+test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E (Phases 1–5)", () => {
+  test("Phase 1: starts clean at (0,0) with zero console errors, flat wall, and pan/zoom", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+
+    await page.goto("/");
+    await waitForWallReady(page);
+
+    expect(new URL(page.url()).pathname).toBe("/");
+    await expect(page.getByText(/google|sign in|log in/i)).toHaveCount(0);
+    await expect(page.getByText("আজ আঁকা বাকি")).toBeVisible();
+    await expect(page.getByRole("button", { name: /কেন্দ্রে ফিরো/ })).toBeVisible();
+
+    // Clean start: soft floating invite at (0,0) and zero boxy "+" frontier tiles
+    const originInvite = page.getByTestId("origin-invite-btn");
+    await expect(originInvite).toBeVisible();
+    await expect(page.locator('[data-tile-status="frontier"]')).toHaveCount(0);
+
+    // 3D Gallery Wall mode toggles cleanly
+    await expect(page.getByTestId("wall-canvas")).toHaveAttribute("data-3d-mode", "false");
+    await page.getByTestId("toggle-3d-btn").click();
+    await expect(page.getByTestId("wall-canvas")).toHaveAttribute("data-3d-mode", "true");
+    await page.getByTestId("toggle-3d-btn").click();
+    await expect(page.getByTestId("wall-canvas")).toHaveAttribute("data-3d-mode", "false");
+
+    // Character mode is OFF by default; clicking character icon button reveals 3D character + control bar
+    const myPencil = page.getByTestId("my-pencil-avatar");
+    await expect(myPencil).toHaveCount(0);
+    await page.getByTestId("toggle-avatar-btn").click();
+    await expect(myPencil).toBeVisible();
+    await expect(page.getByTestId("avatar-control-bar")).toBeVisible();
+
+    const startBox = (await myPencil.boundingBox())!;
+    await page.keyboard.down("Shift");
+    await page.keyboard.down("ArrowRight");
+    await page.waitForTimeout(320);
+    await expect(myPencil).toHaveAttribute("data-sprinting", "true");
+    await page.keyboard.up("ArrowRight");
+    await page.keyboard.up("Shift");
+    const movedBox = (await myPencil.boundingBox())!;
+    expect(movedBox.x).toBeGreaterThan(startBox.x + 20);
+
+    // Rename character + send 10s ephemeral chat message
+    await page.getByTestId("avatar-name-input").fill("রঙতুলি");
+    await page.getByTestId("avatar-name-save-btn").click();
+    await expect(myPencil).toContainText("রঙতুলি");
+
+    await page.getByTestId("avatar-chat-input").fill("হ্যালো বন্ধুরা!");
+    await page.getByTestId("avatar-chat-send").click();
+    await expect(page.getByTestId("my-chat-bubble")).toContainText("হ্যালো বন্ধুরা!");
+
+    // Anti-clutter focus toggle + toggling Character button OFF hides character cleanly
+    await page.getByTestId("toggle-focus-mode-btn").click();
+    await expect(page.getByTestId("toggle-focus-mode-btn")).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId("toggle-focus-mode-btn").click();
+    await page.getByTestId("toggle-avatar-btn").click();
+    await expect(myPencil).toHaveCount(0);
+
+    await page.getByRole("button", { name: /কেন্দ্রে ফিরো/ }).click();
+    await page.waitForTimeout(420);
+
+    const viewport = page.viewportSize()!;
+    const box = (await originInvite.boundingBox())!;
+    expect(Math.abs(box.x + box.width / 2 - viewport.width / 2)).toBeLessThan(80);
+    expect(Math.abs(box.y + box.height / 2 - viewport.height / 2)).toBeLessThan(80);
+
+    // Community Wall Rules modal opens cleanly and closes
+    await page.getByTestId("rules-btn").click();
+    await expect(page.getByTestId("rules-modal")).toBeVisible();
+    await page.getByRole("button", { name: "বুঝেছি, চলো আঁকি!" }).click();
+    await expect(page.getByTestId("rules-modal")).toHaveCount(0);
+
+    // Zero console errors (e.g. no failing WS / favicon 404)
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test("Phase 2 (mobile 390x844): claims (0,0), uses Studio tools, auto-submits at 0s, and shows recovery card", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.clock.install();
+    await page.goto("/");
+    await waitForWallReady(page);
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(2);
+
+    // Verify mobile chat/name inputs stay >= 16px so mobile browsers never auto-zoom on keyboard focus
+    await page.getByTestId("toggle-avatar-btn").click();
+    const chatFontSize = await page
+      .getByTestId("avatar-chat-input")
+      .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+    expect(chatFontSize).toBeGreaterThanOrEqual(16);
+    await page.getByTestId("toggle-avatar-btn").click();
+
+    const originInvite = page.getByTestId("origin-invite-btn");
+    await expect(originInvite).toBeVisible();
+    await originInvite.click();
+
+    const studio = page.getByTestId("drawing-studio");
+    await expect(studio).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("studio-rules-banner")).toBeVisible();
+    await expect(page.getByTestId("studio-timer")).toContainText("5:00");
+
+    const preview = page.getByTestId("studio-preview-canvas");
+    const box = (await preview.boundingBox())!;
+
+    // Pick Coral + Teal strokes + Rect + Undo/Redo + Clear confirm
+    await page.getByRole("button", { name: "কোরাল" }).click();
+    await page.mouse.move(box.x + 60, box.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 150, box.y + 130, { steps: 5 });
+    await page.mouse.up();
+
+    await page.getByRole("button", { name: "টিল" }).click();
+    await page.getByTestId("tool-rect").click();
+    await page.getByTestId("shape-fill-toggle").click();
+    await page.mouse.move(box.x + 50, box.y + 140);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 110, box.y + 200, { steps: 4 });
+    await page.mouse.up();
+
+    await page.getByTestId("studio-undo").click();
+    await page.getByTestId("studio-redo").click();
+
+    await page.getByTestId("studio-clear").click();
+    await expect(page.getByRole("alertdialog")).toBeVisible();
+    await page.getByTestId("confirm-clear-btn").click();
+    await page.getByTestId("studio-undo").click();
+
+    // Sticker stamp, inline text tool & optional caption
+    await page.getByTestId("tool-stamp").click();
+    await page.getByTestId("stamp-⭐").click();
+    await page.mouse.click(box.x + 120, box.y + 90);
+    await page.getByTestId("tool-text").click();
+    await page.mouse.click(box.x + 140, box.y + 160);
+    await expect(page.getByTestId("studio-text-prompt")).toBeVisible();
+    await page.getByPlaceholder("বাংলা বা ইংরেজিতে লিখো…").fill("একটা দেয়াল");
+    await page.getByRole("button", { name: "লেখা বসাও" }).click();
+    await page.getByTestId("studio-title-input").fill("রঙিন সকাল");
+
+    // Advance 292s (out of 300s 5-min timer) -> urgent last 10s, then 9s -> auto-submit
+    await page.clock.runFor(292_000);
+    await expect(page.getByTestId("studio-timer")).toHaveAttribute("data-urgent", "true");
+
+    await page.clock.runFor(9_000);
+    await expect(studio).toHaveCount(0, { timeout: 10_000 });
+
+    const firstCard = page.getByTestId("first-draw-recovery-card");
+    await expect(firstCard).toBeVisible({ timeout: 10_000 });
+    await expect(firstCard.getByText("তোমার code screenshot নিয়ে রাখো")).toBeVisible();
+    await expect(page.getByTestId("copy-invite-btn")).toBeVisible();
+    await expect(page.getByTestId("post-submit-postcard-btn")).toBeVisible();
+    await firstCard.getByRole("button", { name: "ঠিক আছে" }).click();
+
+    await expect(page.getByTestId("daily-status-pill")).toContainText("আজ আঁকা বাকি (৪/৫)");
+    await expect(page.locator('[data-tile-id="0,0"]')).toHaveAttribute("data-tile-status", "filled");
+    await expect(page.locator('[data-tile-status="frontier"]')).toHaveCount(0);
+  });
+
+  test("Phase 3, 4 & 5: two-browser sync, detail sheet, share link, report, recovery restore & timelapse", async ({
+    browser,
+  }) => {
+    const contextA = await browser.newContext();
+    const contextB = await browser.newContext();
+    const pageA = await contextA.newPage();
+    const pageB = await contextB.newPage();
+
+    await pageA.goto("/");
+    await pageB.goto("/");
+    await waitForWallReady(pageA);
+    await waitForWallReady(pageB);
+
+    // New visitor landing automatically picks clean free space (not overlapping already-filled (0,0))
+    await expect(pageA.getByTestId("origin-invite-btn")).toHaveCount(0);
+
+    // Navigate explicitly to (0,0) neighborhood so Browser A can draw right beside (0,0) on (1,0)
+    await pageA.goto("/?x=0&y=0");
+    await pageB.goto("/?x=0&y=0");
+    await waitForWallReady(pageA);
+    await waitForWallReady(pageB);
+
+    // Realtime multiplayer characters & 10s live speech bubble sync across two browsers without reload
+    await pageA.getByTestId("toggle-avatar-btn").click();
+    await pageB.getByTestId("toggle-avatar-btn").click();
+    await expect(pageB.locator('[data-testid^="other-pencil-avatar-"]').first()).toBeVisible({ timeout: 8_000 });
+    await pageA.getByTestId("avatar-chat-input").fill("এসো একসাথে আঁকি!");
+    await pageA.getByTestId("avatar-chat-send").click();
+    await expect(pageB.getByTestId("other-chat-bubble")).toContainText("এসো একসাথে আঁকি!", { timeout: 8_000 });
+
+    // Zooming out & panning (triggering /api/tiles fetch) keeps remote character visible without wiping
+    await pageB.getByRole("button", { name: "জুম কমাও" }).click();
+    await pageB.getByRole("button", { name: "জুম কমাও" }).click();
+    await pageB.mouse.move(pageB.viewportSize()!.width / 2, pageB.viewportSize()!.height / 2);
+    await pageB.mouse.down();
+    await pageB.mouse.move(pageB.viewportSize()!.width / 2 + 120, pageB.viewportSize()!.height / 2, { steps: 3 });
+    await pageB.mouse.up();
+    await pageB.waitForTimeout(300);
+    await expect(pageB.locator('[data-testid^="other-pencil-avatar-"]').first()).toBeVisible({ timeout: 8_000 });
+
+    await pageA.getByTestId("toggle-avatar-btn").click();
+    await expect(pageB.locator('[data-testid^="other-pencil-avatar-"]')).toHaveCount(0, { timeout: 8_000 });
+    await pageB.getByTestId("toggle-avatar-btn").click();
+
+    // Quick-draw button opens an open spot on the wall immediately
+    await expect(pageA.getByTestId("quick-draw-btn")).toBeVisible();
+    // Clicking anywhere on empty wall space or frontier opens Studio
+    const emptyClickX = pageA.viewportSize()!.width / 2 + 260;
+    const emptyClickY = pageA.viewportSize()!.height / 2 - 130;
+    await pageA.mouse.click(emptyClickX, emptyClickY);
+    await expect(pageA.getByTestId("drawing-studio")).toBeVisible({ timeout: 10_000 });
+    await pageA.getByRole("button", { name: "বাতিল" }).click();
+    await expect(pageA.getByTestId("drawing-studio")).toHaveCount(0);
+
+    // Click exact tile (1,0) on the open wall right beside (0,0) (TILE_PITCH = 192px east of center at 1x zoom)
+    await pageA.mouse.click(pageA.viewportSize()!.width / 2 + 192, pageA.viewportSize()!.height / 2);
+    await expect(pageA.getByTestId("drawing-studio")).toBeVisible({ timeout: 10_000 });
+    // Neighboring drawing (0,0) is seamlessly glued right next to (1,0) inside the studio!
+    await expect(pageA.getByTestId("studio-neighbor-0-0")).toBeVisible();
+
+    const preview = pageA.getByTestId("studio-preview-canvas");
+    const box = (await preview.boundingBox())!;
+    await pageA.getByRole("button", { name: "কোরাল" }).click();
+    await pageA.mouse.move(box.x + 80, box.y + 80);
+    await pageA.mouse.down();
+    await pageA.mouse.move(box.x + 190, box.y + 190, { steps: 5 });
+    await pageA.mouse.up();
+
+    // Browser B watches Browser A's strokes live on (1,0) BEFORE submit!
+    await expect(pageB.getByTestId("live-preview-1-0")).toBeVisible({ timeout: 8_000 });
+
+    await pageA.getByTestId("studio-title-input").fill("বন্ধুদের দেয়াল");
+    await pageA.getByRole("button", { name: "দেয়ালে বসাও" }).click();
+
+    const firstCard = pageA.getByTestId("first-draw-recovery-card");
+    await expect(firstCard).toBeVisible({ timeout: 10_000 });
+    const recoveryCode = await pageA.getByTestId("first-draw-code-value").innerText();
+    await firstCard.getByRole("button", { name: "ঠিক আছে" }).click();
+
+    // Browser B sees (1,0) filled live without reload
+    const tileInB = pageB.locator('[data-tile-id="1,0"]');
+    await expect(tileInB).toHaveAttribute("data-tile-status", "filled", { timeout: 13_000 });
+
+    // Open Detail Sheet, verify caption, react ❤️, copy share link & report
+    await tileInB.click();
+    await expect(pageB.getByRole("dialog")).toBeVisible();
+    await expect(pageB.getByText("বন্ধুদের দেয়াল")).toBeVisible();
+    await pageB.getByTestId("react-love").click();
+    await expect(pageB.getByTestId("react-love")).toContainText("১");
+    await expect(pageB.getByText(/টাইল \(1, 0\)/)).toBeVisible();
+    await pageB.getByRole("button", { name: "কপি করো" }).click();
+    await pageB.getByRole("button", { name: "রিপোর্ট করো" }).click();
+    await pageB.getByRole("button", { name: "রিপোর্ট পাঠাও" }).click();
+    await expect(pageB.getByText("রিপোর্ট গ্রহণ করা হয়েছে")).toBeVisible({ timeout: 10_000 });
+    await pageB.getByRole("button", { name: "বন্ধ করো" }).click();
+
+    // Hall of Fame shows (1,0) ranked after ❤️ reaction
+    await pageB.getByTestId("hall-of-fame-btn").click();
+    await expect(pageB.getByTestId("hall-item-1-0")).toBeVisible({ timeout: 10_000 });
+    await pageB.getByRole("button", { name: "সেরা আঁকা বন্ধ করো" }).click();
+
+    // Invite link /?x=2&y=0&invite=1 highlights spot for friend
+    await pageB.goto("/?x=2&y=0&invite=1");
+    await waitForWallReady(pageB);
+    await expect(pageB.getByTestId("invited-spot-btn")).toBeVisible();
+
+    // Share link /?x=1&y=0 centres (1,0)
+    await pageB.goto("/?x=1&y=0");
+    await waitForWallReady(pageB);
+    const sharedBox = (await pageB.locator('[data-tile-id="1,0"]').boundingBox())!;
+    const vpB = pageB.viewportSize()!;
+    expect(Math.abs(sharedBox.x + sharedBox.width / 2 - vpB.width / 2)).toBeLessThan(110);
+
+    // Restore Browser A's code in Browser C
+    const contextC = await browser.newContext();
+    const pageC = await contextC.newPage();
+    await pageC.goto("/");
+    await waitForWallReady(pageC);
+    await pageC.getByRole("button", { name: "রিকভারি কোড" }).click();
+    await pageC.getByLabel("পুরনো রিকভারি কোড দিয়ে পরিচয় ফিরিয়ে আনো").fill(recoveryCode);
+    await pageC.getByRole("button", { name: "ফিরিয়ে আনো" }).click();
+    await expect(pageC.getByText(/তোমার পরিচয় ফিরে এসেছে/)).toBeVisible({ timeout: 10_000 });
+    await expect(pageC.getByRole("button", { name: "বন্ধ করো" })).toBeVisible();
+    await pageC.getByRole("button", { name: "বন্ধ করো" }).click();
+    await expect(pageC.getByTestId("daily-status-pill")).toContainText("আজ আঁকা বাকি (৪/৫)");
+
+    // Timelapse plays the drawings
+    await pageC.goto("/timelapse");
+    await expect(pageC.getByText("একটা দেয়াল — টাইমল্যাপ্স")).toBeVisible();
+    const counter = pageC.getByTestId("timelapse-counter");
+    const playBtn = pageC.getByTestId("timelapse-play");
+    await expect(counter).toContainText(/টা ছবি/, { timeout: 15_000 });
+    await expect(playBtn).toBeEnabled();
+    await playBtn.click();
+    await pageC.waitForTimeout(400);
+    await expect(counter).toContainText(/2টা ছবি/);
+
+    // Admin Panel (/admin): log in, review reported tile (1,0), hide it, reset daily limits, and verify on /
+    await pageC.goto("/admin");
+    await expect(pageC.getByText("অ্যাডমিন প্যানেল")).toBeVisible();
+    await pageC.getByLabel("Admin Secret (ADMIN_SECRET)").fill(
+      process.env.PLAYWRIGHT_ADMIN_SECRET || process.env.ADMIN_SECRET || "e2e-verify-secret",
+    );
+    await pageC.getByRole("button", { name: "প্রবেশ করো" }).click();
+    const reportedCard = pageC.getByTestId("admin-drawing-1-0");
+    await expect(reportedCard).toBeVisible({ timeout: 10_000 });
+    await reportedCard.getByRole("button", { name: "লুকাও" }).click();
+    await expect(reportedCard.getByText("লুকানো", { exact: true })).toBeVisible({ timeout: 10_000 });
+
+    // One-click global daily limit reset + Admin vertical scroll check + realistic Bamboo wall theme switcher + Daily Challenge prompt
+    await pageC.getByTestId("admin-reset-limits-btn").click();
+    await expect(pageC.getByText(/ডেইলি লিমিট রিসেট হয়েছে/)).toBeVisible({ timeout: 10_000 });
+    const adminScrolled = await pageC.evaluate(() => {
+      const m = document.querySelector("main")!;
+      m.scrollTop = 200;
+      return { scrollHeight: m.scrollHeight, clientHeight: m.clientHeight, scrollTop: m.scrollTop };
+    });
+    expect(adminScrolled.scrollHeight).toBeGreaterThanOrEqual(adminScrolled.clientHeight);
+    await pageC.getByTestId("admin-theme-bamboo").click();
+    await expect(pageC.getByTestId("admin-theme-bamboo")).toHaveAttribute("aria-pressed", "true");
+    await pageC.getByTestId("admin-prompt-input").fill("বৃষ্টি ও চা ☕");
+    await pageC.getByTestId("admin-save-prompt-btn").click();
+    await expect(pageC.getByText(/চ্যালেঞ্জ প্রম্পট দেয়ালে লাইভ সেট হয়েছে/)).toBeVisible({ timeout: 10_000 });
+
+    await pageC.goto("/?x=1&y=0");
+    await waitForWallReady(pageC);
+    await expect(pageC.locator("main")).toHaveAttribute("data-wall-theme", "bamboo");
+    await expect(pageC.locator('[data-tile-id="1,0"]')).toHaveAttribute("data-tile-hidden", "true");
+    await expect(pageC.getByTestId("daily-status-pill")).toContainText("আজ আঁকা বাকি (৫/৫)");
+    await expect(pageC.getByTestId("daily-prompt-banner")).toContainText("বৃষ্টি ও চা ☕");
+
+    // Timelapse inherits Admin-set bamboo theme
+    await pageC.goto("/timelapse");
+    await expect(pageC.locator("main")).toHaveAttribute("data-wall-theme", "bamboo");
+    await pageC.goto("/?x=1&y=0");
+    await waitForWallReady(pageC);
+
+    // Hall of Fame button opens modal and shows reacted art leaderboard (note 1,0 was hidden, test modal opens cleanly)
+    await pageC.getByTestId("hall-of-fame-btn").click();
+    await expect(pageC.getByTestId("hall-of-fame-modal")).toBeVisible();
+    await pageC.getByRole("button", { name: "সেরা আঁকা বন্ধ করো" }).click();
+
+    // 2x2 big space mode is removed; 1x1 quick-draw + Studio Daily Challenge prompt works cleanly
+    await expect(pageC.getByTestId("draw-size-2")).toHaveCount(0);
+    await pageC.getByTestId("quick-draw-btn").click();
+    await expect(pageC.getByTestId("studio-daily-prompt")).toContainText("বৃষ্টি ও চা ☕", { timeout: 10_000 });
+    const singlePreview = pageC.getByTestId("studio-preview-canvas");
+    const singleBox = (await singlePreview.boundingBox())!;
+    await pageC.mouse.move(singleBox.x + 60, singleBox.y + 60);
+    await pageC.mouse.down();
+    await pageC.mouse.move(singleBox.x + singleBox.width - 60, singleBox.y + singleBox.height - 60, { steps: 4 });
+    await pageC.mouse.up();
+    await pageC.getByRole("button", { name: "দেয়ালে বসাও" }).click();
+    await pageC.getByTestId("share-draw-card").getByRole("button", { name: "ঠিক আছে" }).click({ timeout: 10_000 });
+    await expect(pageC.getByTestId("daily-status-pill")).toContainText("আজ আঁকা বাকি (৪/৫)");
+
+    // Admin Full Wall Reset wipes drawings cleanly and broadcasts to live clients
+    await pageC.goto("/admin");
+    await pageC.getByTestId("admin-clear-wall-btn").click();
+    await pageC.getByTestId("admin-clear-wall-confirm").click();
+    await expect(pageC.getByText(/পুরো দেয়াল পরিষ্কার ও রিসেট হয়েছে/)).toBeVisible({ timeout: 10_000 });
+    await pageC.goto("/");
+    await waitForWallReady(pageC);
+    await expect(pageC.getByText("এখন পর্যন্ত 0টা ছবি, 0 জন শিল্পী")).toBeVisible({ timeout: 10_000 });
+
+    await contextA.close();
+    await contextB.close();
+    await contextC.close();
+  });
+});

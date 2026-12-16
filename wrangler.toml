@@ -1,0 +1,18 @@
+name = "ekta-deyal"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "out"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ekta-deyal-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "TILES_BUCKET"
+bucket_name = "ekta-deyal-tiles"
+
+[[durable_objects.bindings]]
+name = "WALL_ROOM"
+class_name = "WallRoom"
+script_name = "ekta-deyal-room"

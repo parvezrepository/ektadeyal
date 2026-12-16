@@ -1,0 +1,11 @@
+name = "ekta-deyal-room"
+main = "wall-room.ts"
+compatibility_date = "2026-01-01"
+
+[[durable_objects.bindings]]
+name = "WALL_ROOM"
+class_name = "WallRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WallRoom"]
