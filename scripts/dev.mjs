@@ -1,8 +1,9 @@
-// Unified local Cloudflare emulator runner:
+// Unified local Cloudflare Workers emulator runner:
 // 1. Builds Next.js static export (`out/`)
-// 2. Applies local D1 migrations (`0001_init.sql`)
-// 3. Starts companion WallRoom DO Worker on :8789 and Pages Dev on :8788
+// 2. Applies local D1 migrations when DB is configured in wrangler.toml
+// 3. Starts the unified Worker (Static Assets + /api/* + WallRoom Durable Object) on :8788
 import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,35 +19,36 @@ function runStep(cmd, args) {
   if (res.status !== 0) process.exit(res.status ?? 1);
 }
 
+function hasActiveD1Config() {
+  try {
+    const raw = readFileSync(path.join(rootDir, "wrangler.toml"), "utf8");
+    return /^\s*\[\[d1_databases\]\]/m.test(raw);
+  } catch {
+    return false;
+  }
+}
+
 function main() {
   const port = process.env.PORT || "8788";
-  const doPort = process.env.DO_PORT || "8789";
 
   runStep(process.execPath, [path.join(__dirname, "build-pages.mjs")]);
-  runStep("npx", ["wrangler", "d1", "migrations", "apply", "ekta-deyal-db", "--local"]);
+  if (hasActiveD1Config()) {
+    runStep("npx", ["wrangler", "d1", "migrations", "apply", "ekta-deyal-db", "--local"]);
+  }
 
-  const doProc = spawn(
-    "npx",
-    ["wrangler", "dev", "-c", "worker/wrangler.toml", "--port", doPort],
-    { cwd: rootDir, stdio: "inherit" },
-  );
-
-  const pagesProc = spawn(
-    "npx",
-    ["wrangler", "pages", "dev", "out", "--port", port, "--do", "WALL_ROOM=WallRoom@ekta-deyal-room"],
-    { cwd: rootDir, stdio: "inherit" },
-  );
+  const workerProc = spawn("npx", ["wrangler", "dev", "--port", port], {
+    cwd: rootDir,
+    stdio: "inherit",
+  });
 
   const shutdown = () => {
-    try { pagesProc.kill("SIGTERM"); } catch {}
-    try { doProc.kill("SIGTERM"); } catch {}
+    try { workerProc.kill("SIGTERM"); } catch {}
     process.exit(0);
   };
 
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
-  pagesProc.on("exit", (code) => {
-    try { doProc.kill("SIGTERM"); } catch {}
+  workerProc.on("exit", (code) => {
     process.exit(code ?? 0);
   });
 }

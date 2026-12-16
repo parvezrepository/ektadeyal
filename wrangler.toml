@@ -1,18 +1,40 @@
 name = "ekta-deyal"
-compatibility_date = "2026-01-01"
-pages_build_output_dir = "out"
+main = "worker/index.ts"
+compatibility_date = "2026-12-16"
+keep_vars = true
 
-[[d1_databases]]
-binding = "DB"
-database_name = "ekta-deyal-db"
-database_id = "00000000-0000-0000-0000-000000000000"
-migrations_dir = "migrations"
+[observability]
+enabled = true
 
-[[r2_buckets]]
-binding = "TILES_BUCKET"
-bucket_name = "ekta-deyal-tiles"
+[observability.traces]
+enabled = true
+
+[assets]
+directory = "out"
+binding = "ASSETS"
+not_found_handling = "404-page"
+run_worker_first = ["/api/*", "/"]
 
 [[durable_objects.bindings]]
 name = "WALL_ROOM"
 class_name = "WallRoom"
-script_name = "ekta-deyal-room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WallRoom"]
+
+# Persistent storage (D1 + R2):
+# Create them once in Cloudflare (`npx wrangler d1 create ekta-deyal-db` and
+# `npx wrangler r2 bucket create ekta-deyal-tiles`), apply `migrations/` to D1,
+# then uncomment both blocks below with your real D1 database_id.
+# Without these bindings, the Worker still deploys cleanly using in-memory fallback.
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "ekta-deyal-db"
+# database_id = "<YOUR_D1_DATABASE_ID>"
+# migrations_dir = "migrations"
+#
+# [[r2_buckets]]
+# binding = "TILES_BUCKET"
+# bucket_name = "ekta-deyal-tiles"
