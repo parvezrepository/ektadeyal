@@ -15,6 +15,7 @@ const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://ektadeyal.site";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
+  manifest: "/manifest.webmanifest",
   title: {
     default: "একটা দেয়াল — Ekta Deyal | অনন্ত আঁকার ও লেখার দেয়াল",
     template: "%s | একটা দেয়াল — Ekta Deyal",

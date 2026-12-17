@@ -46,6 +46,14 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0")).join("")}`;
 }
 
+function triggerHaptic(ms: number = 10): void {
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    try {
+      navigator.vibrate(ms);
+    } catch {}
+  }
+}
+
 export function DrawingStudio({
   x,
   y,
@@ -725,7 +733,7 @@ export function DrawingStudio({
       className="fixed inset-0 z-50 flex flex-col bg-[#FFF7E8] text-[#1F2430]"
     >
       {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#1F2430] bg-[#FFFDF8] px-3 py-2 sm:px-5">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#1F2430] bg-[#FFFDF8] px-2.5 py-1.5 pt-[max(0.375rem,env(safe-area-inset-top))] sm:px-5 sm:py-2">
         <div className="flex items-center gap-2.5">
           <span className="rounded-xl border-2 border-[#1F2430] bg-[#FFC53D] px-2.5 py-1 font-mono text-xs font-bold shadow-[2px_2px_0_#1F2430]">
             টাইল ({x}, {y})
@@ -1025,6 +1033,21 @@ export function DrawingStudio({
             </div>
           </div>
 
+          {canvasZoom > 1 || canvasPan.x !== 0 || canvasPan.y !== 0 ? (
+            <button
+              type="button"
+              data-testid="studio-zoom-reset-btn"
+              onClick={() => {
+                setCanvasZoom(1);
+                setCanvasPan({ x: 0, y: 0 });
+                triggerHaptic(8);
+              }}
+              className="absolute right-2.5 top-2.5 z-20 cursor-pointer rounded-full border-2 border-[#1F2430] bg-[#FFFDF8]/95 px-2.5 py-1 text-[11px] font-bold text-[#1F2430] shadow-[2px_2px_0_#1F2430]"
+            >
+              ↺ 1x রিসেট
+            </button>
+          ) : null}
+
           {floatingText ? (
             <div
               data-testid="floating-text-controls"
@@ -1056,10 +1079,10 @@ export function DrawingStudio({
         </div>
 
         {/* Bottom Tools & Palette Dock */}
-        <div className="w-full max-w-3xl space-y-2 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8] p-2.5 shadow-[4px_4px_0_#1F2430] sm:p-3">
+        <div className="w-full max-w-3xl space-y-2 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8] p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[4px_4px_0_#1F2430] sm:p-3">
           {/* Tools + History */}
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
               {TOOL_ITEMS.map((item) => {
                 const active = tool === item.id;
                 return (
@@ -1068,8 +1091,11 @@ export function DrawingStudio({
                     type="button"
                     data-testid={`tool-${item.id}`}
                     aria-pressed={active}
-                    onClick={() => setTool(item.id)}
-                    className={`cursor-pointer rounded-xl border-2 border-[#1F2430] px-2.5 py-1 text-xs font-bold transition-transform active:translate-y-0.5 ${
+                    onClick={() => {
+                      setTool(item.id);
+                      triggerHaptic(8);
+                    }}
+                    className={`shrink-0 cursor-pointer rounded-xl border-2 border-[#1F2430] px-2.5 py-1.5 text-xs font-bold transition-transform active:translate-y-0.5 sm:py-1 ${
                       active
                         ? "bg-[#FFC53D] text-[#1F2430] shadow-[2px_2px_0_#1F2430]"
                         : "bg-[#FFF7E8] text-[#1F2430] hover:bg-[#FFC53D]/35"
@@ -1084,7 +1110,7 @@ export function DrawingStudio({
               })}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-end gap-1.5">
               <button
                 type="button"
                 onClick={handleUndo}
@@ -1183,7 +1209,7 @@ export function DrawingStudio({
               onChange={(e) => setCaption(e.target.value)}
               placeholder="ছবির ক্যাপশন লিখো (ঐচ্ছিক)…"
               aria-label="ছবির ক্যাপশন"
-              className="w-full rounded-xl border-2 border-[#1F2430]/35 bg-[#FFF7E8] px-3 py-1 text-xs font-semibold text-[#1F2430] focus:border-[#0E9594] focus:outline-none sm:w-56"
+              className="w-full rounded-xl border-2 border-[#1F2430]/35 bg-[#FFF7E8] px-3 py-1 text-base font-semibold text-[#1F2430] focus:border-[#0E9594] focus:outline-none sm:w-56 sm:text-xs"
             />
           </div>
 
@@ -1226,7 +1252,7 @@ export function DrawingStudio({
           ) : null}
 
           {/* 12 Curated Colours + Full Picker */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
             {CURATED_COLORS.map((swatch) => {
               const selected = color.toLowerCase() === swatch.hex.toLowerCase();
               return (
@@ -1239,15 +1265,16 @@ export function DrawingStudio({
                   onClick={() => {
                     setColor(swatch.hex);
                     if (tool === "eraser") setTool("brush");
+                    triggerHaptic(8);
                   }}
                   style={{ backgroundColor: swatch.hex }}
-                  className={`h-7 w-7 cursor-pointer rounded-lg border-2 border-[#1F2430] transition-transform ${
+                  className={`h-7 w-7 shrink-0 cursor-pointer rounded-lg border-2 border-[#1F2430] transition-transform ${
                     selected ? "scale-110 ring-2 ring-[#FF6B4A] ring-offset-1" : "hover:scale-105"
                   }`}
                 />
               );
             })}
-            <label className="ml-1 flex cursor-pointer items-center gap-1.5 rounded-xl border-2 border-[#1F2430] bg-[#FFF7E8] px-2 py-1 text-xs font-bold">
+            <label className="ml-1 flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border-2 border-[#1F2430] bg-[#FFF7E8] px-2 py-1 text-xs font-bold">
               <span>রঙ বাছো</span>
               <input
                 type="color"
@@ -1286,7 +1313,7 @@ export function DrawingStudio({
               value={textInput}
               onChange={(e) => setTextInput(e.target.value)}
               placeholder="বাংলা বা ইংরেজিতে লিখো…"
-              className="w-full rounded-xl border-2 border-[#1F2430] bg-[#FFF7E8] px-3 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#0E9594]"
+              className="w-full rounded-xl border-2 border-[#1F2430] bg-[#FFF7E8] px-3 py-2 text-base font-bold focus:outline-none focus:ring-2 focus:ring-[#0E9594] sm:text-sm"
             />
             <div className="flex flex-wrap justify-end gap-2">
               <button

@@ -1,0 +1,16 @@
+{
+  "name": "একটা দেয়াল — Ekta Deyal",
+  "short_name": "একটা দেয়াল",
+  "description": "সবাই মিলে আঁকা ও লেখার অন্তহীন দেয়াল — কোনো লগইন ছাড়াই এখনই তোমার আঁচড় দাও।",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFF7E8",
+  "theme_color": "#FF6B4A",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -259,8 +259,9 @@ export function TileDetailSheet({
         aria-modal="true"
         aria-labelledby="tile-detail-heading"
         onClick={(event) => event.stopPropagation()}
-        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-2xl border-2 border-[#1F2430] bg-[#FFFDF8] p-4 shadow-[6px_6px_0_#1F2430] sm:rounded-2xl sm:p-5"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-2xl border-2 border-[#1F2430] bg-[#FFFDF8] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-[6px_6px_0_#1F2430] sm:rounded-2xl sm:p-5"
       >
+        <div aria-hidden="true" className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[#1F2430]/20 sm:hidden" />
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-[#0E9594]">
@@ -348,7 +349,7 @@ export function TileDetailSheet({
                         setReacting(false);
                       }
                     }}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-xl border-2 px-2.5 py-1 text-xs font-bold transition-transform active:scale-95 ${
+                    className={`inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-xl border-2 px-3 py-1.5 text-xs font-bold transition-transform active:scale-95 sm:min-h-0 sm:px-2.5 sm:py-1 ${
                       active
                         ? "border-[#0E9594] bg-[#E6F7F5] text-[#0E9594]"
                         : "border-[#1F2430]/25 bg-[#FFF7E8] text-[#1F2430] hover:border-[#1F2430]"
@@ -360,14 +361,36 @@ export function TileDetailSheet({
                 );
               })}
             </div>
-            <button
-              type="button"
-              data-testid="save-postcard-btn"
-              onClick={() => void downloadTilePostcard(tile, wallTheme)}
-              className="wall-btn cursor-pointer bg-[#FFF7E8] px-3 py-1 text-xs font-bold text-[#1F2430]"
-            >
-              পোস্টকার্ড সেভ
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="tile-native-share-btn"
+                onClick={async () => {
+                  if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+                    try {
+                      await navigator.share({
+                        title: tile.title ? `${tile.title} — একটা দেয়াল` : `একটা দেয়াল — টাইল (${tile.x}, ${tile.y})`,
+                        text: `${tile.artistName}-এর আঁকা ছবিটি দেখো!`,
+                        url: shareUrl,
+                      });
+                      return;
+                    } catch {}
+                  }
+                  await handleCopy();
+                }}
+                className="wall-btn min-h-[40px] cursor-pointer bg-[#0E9594] px-3 py-1 text-xs font-bold text-white sm:min-h-0"
+              >
+                শেয়ার
+              </button>
+              <button
+                type="button"
+                data-testid="save-postcard-btn"
+                onClick={() => void downloadTilePostcard(tile, wallTheme)}
+                className="wall-btn min-h-[40px] cursor-pointer bg-[#FFF7E8] px-3 py-1 text-xs font-bold text-[#1F2430] sm:min-h-0"
+              >
+                পোস্টকার্ড সেভ
+              </button>
+            </div>
           </div>
         ) : null}
 

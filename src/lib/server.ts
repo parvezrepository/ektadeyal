@@ -282,13 +282,23 @@ export interface AdminModerationOutcome {
 }
 
 const AVATAR_HTTP_STALE_MS = 25_000;
-const globalForAvatars = globalThis as typeof globalThis & { __ektaDeyalAvatars?: Map<string, AvatarState> };
+const globalForAvatars = globalThis as typeof globalThis & {
+  __ektaDeyalAvatars?: Map<string, AvatarState>;
+  __ektaDeyalAvatarsLeftAt?: Map<string, number>;
+};
 
 function getAvatarMap(): Map<string, AvatarState> {
   if (!globalForAvatars.__ektaDeyalAvatars) {
     globalForAvatars.__ektaDeyalAvatars = new Map<string, AvatarState>();
   }
   return globalForAvatars.__ektaDeyalAvatars;
+}
+
+function getAvatarLeftAtMap(): Map<string, number> {
+  if (!globalForAvatars.__ektaDeyalAvatarsLeftAt) {
+    globalForAvatars.__ektaDeyalAvatarsLeftAt = new Map<string, number>();
+  }
+  return globalForAvatars.__ektaDeyalAvatarsLeftAt;
 }
 
 function recordEphemeralAvatar(avatar: AvatarState): void {
@@ -302,8 +312,16 @@ function recordEphemeralAvatar(avatar: AvatarState): void {
   }
 }
 
-function removeEphemeralAvatar(id: string): void {
+function removeEphemeralAvatar(id: string, leftAtTs: number = Date.now()): void {
   getAvatarMap().delete(id);
+  const leftMap = getAvatarLeftAtMap();
+  leftMap.set(id, leftAtTs);
+  if (leftMap.size > 200) {
+    const cutoff = Date.now() - 60_000;
+    for (const [k, v] of leftMap.entries()) {
+      if (v < cutoff) leftMap.delete(k);
+    }
+  }
 }
 
 function getEphemeralAvatars(now: Date = new Date()): AvatarState[] {
@@ -2062,7 +2080,7 @@ export async function handleApiRequest(
 
     if (path === "/api/artists/me" && method === "GET") {
       const artist = await requireArtist(request, store);
-      return jsonResponse({ ...artist, todayDhaka: getDhakaDateString() }, 200);
+      return jsonResponse({ ...artist, todayDhaka: getDhakaDateString() }, 200, { "Cache-Control": "no-store" });
     }
 
     if (path === "/api/artists/name" && method === "POST") {
@@ -2183,6 +2201,12 @@ export async function handleApiRequest(
       const rawId = typeof body.id === "string" ? body.id.trim().slice(0, 64) : "";
       if (!rawId) throw new ApiError(400, "Avatar id প্রয়োজন।", "INVALID_AVATAR");
       const nowMs = Date.now();
+      const clientTs = typeof body.ts === "number" && Number.isFinite(body.ts) ? body.ts : nowMs;
+      const leftAt = getAvatarLeftAtMap().get(rawId);
+      if (leftAt !== undefined && clientTs <= leftAt) {
+        return jsonResponse({ ok: true, ignored: true }, 200);
+      }
+      if (leftAt !== undefined) getAvatarLeftAtMap().delete(rawId);
       const prev = getAvatarMap().get(rawId);
       const clampNum = (val: unknown, min: number, max: number) =>
         typeof val === "number" && Number.isFinite(val) ? Math.round(Math.max(min, Math.min(max, val)) * 10) / 10 : 0;
@@ -2229,8 +2253,9 @@ export async function handleApiRequest(
     if (path === "/api/avatars/leave" && method === "POST") {
       const body = await readJsonBody(request).catch((): Record<string, unknown> => ({}));
       const rawId = typeof body.id === "string" ? body.id.trim().slice(0, 64) : "";
+      const leftAtTs = typeof body.ts === "number" && Number.isFinite(body.ts) ? body.ts : Date.now();
       if (rawId) {
-        removeEphemeralAvatar(rawId);
+        removeEphemeralAvatar(rawId, leftAtTs);
         await broadcastEvent(env, { type: "avatar_leave", id: rawId }, waitUntil);
       }
       return jsonResponse({ ok: true }, 200);

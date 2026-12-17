@@ -1179,26 +1179,28 @@ export function WallShell() {
     // Skip eager POST /api/artists for read-only visitors; ensureIdentity() creates one on first draw/react/report.
     if (!hasCached || !identityRef.current) return;
 
-    const timer = window.setTimeout(() => {
-      const cached = identityRef.current;
-      if (!cached) return;
-      fetch("/api/artists/me", { headers: { "X-Artist-Token": cached.token } })
-        .then(async (res) => {
-          if (res.ok) {
-            const me = (await res.json()) as ArtistIdentity & { todayDhaka?: string };
-            if (me.todayDhaka) setTodayDhaka(me.todayDhaka);
-            persistIdentity({ ...identityRef.current!, ...me, recoveryCode: identityRef.current!.recoveryCode });
-          } else if (res.status === 401) {
-            identityRef.current = null;
-            setIdentity(null);
-            try {
-              window.localStorage.removeItem(IDENTITY_STORAGE_KEY);
-            } catch {}
-          }
-        })
-        .catch(() => undefined);
-    }, 150);
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    const cachedToken = identityRef.current.token;
+    fetch("/api/artists/me", { cache: "no-store", headers: { "X-Artist-Token": cachedToken } })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          const me = (await res.json()) as ArtistIdentity & { todayDhaka?: string };
+          if (cancelled || !identityRef.current) return;
+          if (me.todayDhaka) setTodayDhaka(me.todayDhaka);
+          persistIdentity({ ...identityRef.current, ...me, recoveryCode: identityRef.current.recoveryCode });
+        } else if (res.status === 401) {
+          identityRef.current = null;
+          setIdentity(null);
+          try {
+            window.localStorage.removeItem(IDENTITY_STORAGE_KEY);
+          } catch {}
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1572,7 +1574,7 @@ export function WallShell() {
     void fetch("/api/avatars/leave", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({ id, ts: Date.now() }),
       keepalive: true,
     }).catch(() => undefined);
   }, []);
@@ -2416,27 +2418,27 @@ export function WallShell() {
 
   return (
     <main data-wall-theme={wallTheme} className="relative h-dvh w-screen overflow-hidden text-[#1F2430]">
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-20 p-2.5 sm:p-4">
-        <div className="pointer-events-auto mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 px-3 py-2 shadow-[4px_4px_0_#1F2430] backdrop-blur-xs sm:px-4 sm:py-2.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
-            <div className="flex items-center gap-2">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-20 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:p-4">
+        <div className="pointer-events-auto mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-1.5 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 px-2.5 py-1.5 shadow-[4px_4px_0_#1F2430] backdrop-blur-xs sm:gap-2 sm:px-4 sm:py-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-3">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <span
                 aria-hidden="true"
-                className="grid h-8 w-8 shrink-0 grid-cols-2 gap-0.5 rounded-lg border-2 border-[#1F2430] bg-[#FFF7E8] p-1 shadow-[2px_2px_0_#1F2430]"
+                className="grid h-7 w-7 shrink-0 grid-cols-2 gap-0.5 rounded-lg border-2 border-[#1F2430] bg-[#FFF7E8] p-1 shadow-[2px_2px_0_#1F2430] sm:h-8 sm:w-8"
               >
                 <span className="rounded-[2px] bg-[#FF6B4A]" />
                 <span className="rounded-[2px] bg-[#FFC53D]" />
                 <span className="rounded-[2px] bg-[#0E9594]" />
                 <span className="rounded-[2px] border border-dashed border-[#1F2430]/50 bg-[#FFFDF8]" />
               </span>
-              <h1 className="font-heading text-lg font-bold tracking-tight text-[#1F2430] sm:text-xl">
+              <h1 className="font-heading text-base font-bold tracking-tight text-[#1F2430] sm:text-xl">
                 একটা দেয়াল
               </h1>
             </div>
 
             <span
               data-testid="daily-status-pill"
-              className={`inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-[#1F2430] px-2.5 py-1 text-xs font-semibold sm:px-3 ${
+              className={`inline-flex items-center gap-1 rounded-full border-[1.5px] border-[#1F2430] px-2 py-0.5 text-[11px] font-semibold sm:gap-1.5 sm:px-3 sm:py-1 sm:text-xs ${
                 drewToday ? "bg-[#0E9594]/15 text-[#1F2430]" : "bg-[#FFC53D]/45 text-[#1F2430]"
               }`}
             >
@@ -2454,7 +2456,7 @@ export function WallShell() {
             </span>
           </div>
 
-          <nav aria-label="দেয়াল মেনু" className="flex flex-wrap items-center gap-2">
+          <nav aria-label="দেয়াল মেনু" className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               data-testid="toggle-3d-btn"
@@ -2466,7 +2468,7 @@ export function WallShell() {
                   return next;
                 });
               }}
-              className={`wall-btn cursor-pointer px-2.5 py-1.5 text-xs font-semibold sm:px-3 sm:text-sm ${
+              className={`wall-btn cursor-pointer px-2 py-1 text-[11px] font-semibold sm:px-3 sm:py-1.5 sm:text-sm ${
                 is3dMode ? "bg-[#FF6B4A] text-white" : "bg-[#FFF7E8] text-[#1F2430] hover:bg-[#FFC53D]/30"
               }`}
             >
@@ -2497,15 +2499,14 @@ export function WallShell() {
                       : { ...cur, ts: Date.now() };
                     myAvatarRef.current = synced;
                     setMyAvatar(synced);
-                    sendAvatarNetwork(synced, true);
                   }
                 }
               }}
-              className={`wall-btn relative inline-flex cursor-pointer items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold sm:px-3 sm:text-sm ${
+              className={`wall-btn relative inline-flex cursor-pointer items-center justify-center gap-1 px-2 py-1 text-[11px] font-semibold sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-sm ${
                 showPencil ? "bg-[#FFC53D] text-[#1F2430]" : "bg-[#FFF7E8] text-[#1F2430] hover:bg-[#FFC53D]/30"
               }`}
             >
-              <svg width="18" height="20" viewBox="0 0 20 24" fill="none" aria-hidden="true">
+              <svg width="16" height="18" viewBox="0 0 20 24" fill="none" aria-hidden="true" className="sm:h-5 sm:w-[18px]">
                 <rect x="6" y="1.5" width="8" height="3.5" rx="1.7" fill="#FF758F" stroke="#1F2430" strokeWidth="1.5" />
                 <rect x="6" y="5" width="8" height="11" fill="#0E9594" stroke="#1F2430" strokeWidth="1.5" />
                 <polygon points="6,16 14,16 10,21" fill="#F4D5A6" stroke="#1F2430" strokeWidth="1.5" strokeLinejoin="round" />
@@ -2524,7 +2525,7 @@ export function WallShell() {
               type="button"
               data-testid="rules-btn"
               onClick={() => setShowRulesModal(true)}
-              className="wall-btn cursor-pointer bg-[#FFF7E8] px-3 py-1.5 text-xs font-semibold text-[#1F2430] hover:bg-[#FFC53D]/30 sm:px-3.5 sm:text-sm"
+              className="wall-btn cursor-pointer bg-[#FFF7E8] px-2 py-1 text-[11px] font-semibold text-[#1F2430] hover:bg-[#FFC53D]/30 sm:px-3.5 sm:py-1.5 sm:text-sm"
             >
               নিয়মকানুন
             </button>
@@ -2536,13 +2537,13 @@ export function WallShell() {
                 setCopiedCode(false);
                 setShowRecoveryModal(true);
               }}
-              className="wall-btn cursor-pointer bg-[#FFF7E8] px-3 py-1.5 text-xs font-semibold text-[#1F2430] hover:bg-[#FFC53D]/30 sm:px-3.5 sm:text-sm"
+              className="wall-btn cursor-pointer bg-[#FFF7E8] px-2 py-1 text-[11px] font-semibold text-[#1F2430] hover:bg-[#FFC53D]/30 sm:px-3.5 sm:py-1.5 sm:text-sm"
             >
               রিকভারি কোড
             </button>
             <Link
               href="/timelapse"
-              className="wall-btn bg-[#0E9594] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d8685] sm:px-3.5 sm:text-sm"
+              className="wall-btn bg-[#0E9594] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0d8685] sm:px-3.5 sm:py-1.5 sm:text-sm"
             >
               টাইমল্যাপ্স
             </Link>
@@ -2593,9 +2594,9 @@ export function WallShell() {
       {showAvatarControls && showPencil ? (
         <div
           data-testid="avatar-control-bar"
-          className="pointer-events-auto fixed bottom-24 left-1/2 z-20 flex w-[min(96vw,740px)] -translate-x-1/2 flex-col gap-2 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 px-3 py-2.5 shadow-[4px_4px_0_#1F2430] backdrop-blur-xs sm:bottom-20"
+          className="pointer-events-auto fixed bottom-24 left-1/2 z-20 flex w-[min(96vw,740px)] -translate-x-1/2 flex-col gap-1.5 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 px-2.5 py-2 shadow-[4px_4px_0_#1F2430] backdrop-blur-xs sm:bottom-20 sm:gap-2 sm:px-3 sm:py-2.5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
             <div className="flex items-center gap-1 text-xs font-bold">
               {(
                 [
@@ -2622,7 +2623,7 @@ export function WallShell() {
                   onPointerCancel={() => {
                     dpadDirRef.current = { dx: 0, dy: 0 };
                   }}
-                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-[#1F2430] bg-[#FFF7E8] text-sm font-bold active:bg-[#FFC53D]"
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-xl border border-[#1F2430] bg-[#FFF7E8] text-sm font-bold active:bg-[#FFC53D] sm:h-8 sm:w-8"
                 >
                   {btn.label}
                 </button>
@@ -2695,7 +2696,7 @@ export function WallShell() {
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#0E9594]">
+          <div className={`flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#0E9594] ${nearbyCount > 0 ? "flex" : "hidden sm:flex"}`}>
             <span>
               {nearbyCount > 0
                 ? `👥 আশেপাশে ${toBanglaDigits(nearbyCount)} জন আছে — কথা বলতে নিচে লিখো!`
@@ -2761,7 +2762,7 @@ export function WallShell() {
         </div>
       ) : null}
 
-      <aside aria-label="দেয়াল তথ্য ও নিয়ন্ত্রণ" className="pointer-events-none fixed inset-x-0 bottom-0 z-20 p-2.5 sm:p-4">
+      <aside aria-label="দেয়াল তথ্য ও নিয়ন্ত্রণ" className="pointer-events-none fixed inset-x-0 bottom-0 z-20 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4">
         <div className="mx-auto flex max-w-5xl flex-wrap items-end justify-between gap-2">
           <div className="pointer-events-auto flex flex-wrap items-center gap-2">
             <div
@@ -2910,7 +2911,7 @@ export function WallShell() {
         <aside
           data-testid="first-visitor-guide"
           aria-label="প্রথম ভিজিটর গাইড"
-          className="pointer-events-auto fixed right-3 top-20 z-30 w-[min(90vw,320px)] rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 p-3.5 shadow-[5px_5px_0_#1F2430] backdrop-blur-xs sm:right-5 sm:top-20"
+          className="pointer-events-auto fixed bottom-28 left-1/2 z-30 w-[min(92vw,320px)] -translate-x-1/2 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 p-3.5 shadow-[5px_5px_0_#1F2430] backdrop-blur-xs sm:bottom-auto sm:left-auto sm:right-5 sm:top-20 sm:translate-x-0"
         >
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <span className="rounded-full border border-[#1F2430]/25 bg-[#FFC53D]/60 px-2 py-0.5 text-[10px] font-bold text-[#1F2430]">

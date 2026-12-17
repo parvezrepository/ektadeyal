@@ -133,6 +133,16 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await expect(page.getByTestId("studio-rules-banner")).toBeVisible();
     await expect(page.getByTestId("studio-timer")).toHaveCount(0);
 
+    // Check 1x zoom reset pill on Studio 2x zoom and small 360x667 overflow
+    await page.getByRole("button", { name: "2x" }).click();
+    await expect(page.getByTestId("studio-zoom-reset-btn")).toBeVisible();
+    await page.getByTestId("studio-zoom-reset-btn").click();
+    await expect(page.getByTestId("studio-zoom-reset-btn")).toHaveCount(0);
+    await page.setViewportSize({ width: 360, height: 667 });
+    const smallOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(smallOverflow).toBeLessThanOrEqual(2);
+    await page.setViewportSize({ width: 390, height: 844 });
+
     const preview = page.getByTestId("studio-preview-canvas");
     const box = (await preview.boundingBox())!;
 
@@ -296,6 +306,7 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await pageB.getByTestId("react-love").click();
     await expect(pageB.getByTestId("react-love")).toContainText("১");
     await expect(pageB.getByText(/টাইল \(1, 0\)/)).toBeVisible();
+    await expect(pageB.getByTestId("tile-native-share-btn")).toBeVisible();
     await pageB.getByRole("button", { name: "কপি করো" }).click();
     await pageB.getByRole("button", { name: "রিপোর্ট করো" }).click();
     await pageB.getByRole("button", { name: "রিপোর্ট পাঠাও" }).click();
