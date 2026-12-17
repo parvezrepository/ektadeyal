@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Allow: /timelapse
+Disallow: /admin
+Disallow: /api/
+
+Sitemap: https://ektadeyal.site/sitemap.xml

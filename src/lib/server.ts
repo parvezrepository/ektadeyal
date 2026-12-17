@@ -41,6 +41,14 @@ import {
 
 export const LOCK_DURATION_SECONDS = 360; // 5 min draw time + 60s upload buffer
 export const MAX_DAILY_DRAWINGS = 5;
+export const MIN_DAILY_DRAWINGS = 1;
+export const MAX_DAILY_DRAWINGS_CAP = 100;
+
+function parseDailyLimitSetting(raw: unknown): number | null {
+  const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : Number.NaN;
+  if (!Number.isInteger(num) || num < MIN_DAILY_DRAWINGS || num > MAX_DAILY_DRAWINGS_CAP) return null;
+  return num;
+}
 export const MAX_PNG_BYTES = 512 * 1024;
 export const MAX_PNG_DIMENSION = 512;
 export const REPORT_HIDE_THRESHOLD = 3;
@@ -258,13 +266,15 @@ export type AdminAction =
   | "reset_all_limits"
   | "clear_wall"
   | "set_theme"
-  | "set_prompt";
+  | "set_prompt"
+  | "set_limit";
 
 export interface AdminModerationOutcome {
   ok: boolean;
   action: AdminAction;
   theme?: WallTheme;
   prompt?: string | null;
+  dailyLimit?: number;
   x?: number;
   y?: number;
   drawingId?: string;
@@ -343,7 +353,10 @@ export interface WallStore {
   getTileImage(key: string): Promise<Uint8Array | null>;
   checkAdminRateLimit(clientKey: string, now?: Date): Promise<void>;
   getAdminOverview(now?: Date): Promise<AdminOverviewResponse>;
-  adminModerate(action: AdminAction, params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null }): Promise<AdminModerationOutcome>;
+  adminModerate(
+    action: AdminAction,
+    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; dailyLimit?: number },
+  ): Promise<AdminModerationOutcome>;
 }
 
 interface TileQueryRow {
@@ -403,6 +416,7 @@ export class D1WallStore implements WallStore {
     const [tokenHash, recoveryCodeHash] = await Promise.all([sha256Hex(token), sha256Hex(recoveryCode)]);
     const cleanName = displayName?.trim().slice(0, 40) || generateDefaultDisplayName();
 
+    const dailyLimit = await this.getDailyLimit();
     await this.db
       .prepare("INSERT INTO artists (id, display_name, recovery_code_hash, token_hash, last_drew_date, daily_draw_count, created_at) VALUES (?, ?, ?, ?, NULL, 0, ?)")
       .bind(id, cleanName, recoveryCodeHash, tokenHash, new Date().toISOString())
@@ -415,7 +429,7 @@ export class D1WallStore implements WallStore {
       recoveryCode,
       lastDrewDate: null,
       dailyDrawCount: 0,
-      dailyLimit: MAX_DAILY_DRAWINGS,
+      dailyLimit,
       hasDrawnBefore: false,
     };
   }
@@ -456,6 +470,7 @@ export class D1WallStore implements WallStore {
     await this.db.prepare("UPDATE artists SET token_hash = ? WHERE id = ?").bind(await sha256Hex(newToken), artist.id).run();
     await logAttempt(true);
 
+    const dailyLimit = await this.getDailyLimit();
     const todayDhaka = getDhakaDateString(now);
     return {
       id: artist.id,
@@ -464,7 +479,7 @@ export class D1WallStore implements WallStore {
       recoveryCode: normalized,
       lastDrewDate: artist.last_drew_date,
       dailyDrawCount: getTodayDrawCount(artist.last_drew_date, artist.daily_draw_count, todayDhaka),
-      dailyLimit: MAX_DAILY_DRAWINGS,
+      dailyLimit,
       hasDrawnBefore: Number(artist.drawing_count) > 0,
     };
   }
@@ -476,6 +491,7 @@ export class D1WallStore implements WallStore {
       .bind(await sha256Hex(token))
       .first<ArtistRow>();
     if (!row) return null;
+    const dailyLimit = await this.getDailyLimit();
     const todayDhaka = getDhakaDateString();
     return {
       id: row.id,
@@ -483,7 +499,7 @@ export class D1WallStore implements WallStore {
       token,
       lastDrewDate: row.last_drew_date,
       dailyDrawCount: getTodayDrawCount(row.last_drew_date, row.daily_draw_count, todayDhaka),
-      dailyLimit: MAX_DAILY_DRAWINGS,
+      dailyLimit,
       hasDrawnBefore: Number(row.drawing_count) > 0,
     };
   }
@@ -511,9 +527,20 @@ export class D1WallStore implements WallStore {
     }
   }
 
+  private async getDailyLimit(): Promise<number> {
+    try {
+      const row = await this.db
+        .prepare("SELECT value FROM wall_settings WHERE key = 'daily_limit'")
+        .first<{ value: string }>();
+      return parseDailyLimitSetting(row?.value) ?? MAX_DAILY_DRAWINGS;
+    } catch {
+      return MAX_DAILY_DRAWINGS;
+    }
+  }
+
   private async getStats(now: Date): Promise<WallStats> {
     const nowIso = now.toISOString();
-    const [s, theme, dailyPrompt, locksRes, occupiedRes, hallRes] = await Promise.all([
+    const [s, theme, dailyPrompt, dailyLimit, locksRes, occupiedRes, hallRes] = await Promise.all([
       this.db
         .prepare(
           `SELECT
@@ -525,6 +552,7 @@ export class D1WallStore implements WallStore {
         .first<{ filled_count: number; locked_count: number; artist_count: number }>(),
       this.getTheme(),
       this.getDailyPrompt(),
+      this.getDailyLimit(),
       this.db
         .prepare("SELECT x, y FROM tiles WHERE status = 'locked' AND lock_expires_at > ? ORDER BY lock_expires_at DESC LIMIT 10")
         .bind(nowIso)
@@ -589,6 +617,7 @@ export class D1WallStore implements WallStore {
       totalFrontierTiles: totalFilledTiles === 0 ? 1 : 0,
       totalLockedTiles: Number(s?.locked_count ?? 0),
       totalArtists: Number(s?.artist_count ?? 0),
+      dailyLimit,
       theme,
       dailyPrompt,
       activeCoords: locksRes.results.map((r) => ({ x: r.x, y: r.y })),
@@ -667,16 +696,19 @@ export class D1WallStore implements WallStore {
     const nowIso = now.toISOString();
     const expiresAt = new Date(now.getTime() + LOCK_DURATION_SECONDS * 1000).toISOString();
 
-    const artist = await this.db
-      .prepare("SELECT id, last_drew_date, daily_draw_count FROM artists WHERE id = ?")
-      .bind(artistId)
-      .first<{ id: string; last_drew_date: string | null; daily_draw_count: number }>();
+    const [artist, dailyLimit] = await Promise.all([
+      this.db
+        .prepare("SELECT id, last_drew_date, daily_draw_count FROM artists WHERE id = ?")
+        .bind(artistId)
+        .first<{ id: string; last_drew_date: string | null; daily_draw_count: number }>(),
+      this.getDailyLimit(),
+    ]);
     if (!artist) throw new ApiError(401, "অবৈধ শিল্পী টোকেন।", "UNAUTHORIZED");
     const usedToday = getTodayDrawCount(artist.last_drew_date, artist.daily_draw_count, todayDhaka);
-    if (usedToday >= MAX_DAILY_DRAWINGS) {
+    if (usedToday >= dailyLimit) {
       throw new ApiError(
         403,
-        `আজকের ${MAX_DAILY_DRAWINGS}টি আঁকা হয়ে গেছে! কাল আবার আঁকতে পারবে।`,
+        `আজকের ${dailyLimit}টি আঁকা হয়ে গেছে! কাল আবার আঁকতে পারবে।`,
         "DAILY_LIMIT_REACHED",
       );
     }
@@ -700,7 +732,7 @@ export class D1WallStore implements WallStore {
              AND EXISTS (SELECT 1 FROM artists WHERE id = ? AND (last_drew_date IS NULL OR last_drew_date != ? OR daily_draw_count < ?))
            RETURNING locked_by, lock_expires_at`,
         )
-        .bind(artistId, expiresAt, x, y, nowIso, artistId, artistId, todayDhaka, MAX_DAILY_DRAWINGS),
+        .bind(artistId, expiresAt, x, y, nowIso, artistId, artistId, todayDhaka, dailyLimit),
     ]);
 
     const lockedRow = batchResults[1]?.results?.[0];
@@ -748,7 +780,7 @@ export class D1WallStore implements WallStore {
     const nowIso = now.toISOString();
     const cleanTitle = title?.replace(/\s+/g, " ").trim().slice(0, 60) || undefined;
 
-    const [preArtist, tileRow] = await Promise.all([
+    const [preArtist, tileRow, dailyLimit] = await Promise.all([
       this.db
         .prepare(
           `SELECT a.display_name, a.last_drew_date, a.daily_draw_count,
@@ -761,12 +793,13 @@ export class D1WallStore implements WallStore {
         .prepare("SELECT status, locked_by, lock_expires_at FROM tiles WHERE x = ? AND y = ?")
         .bind(x, y)
         .first<{ status: string; locked_by: string | null; lock_expires_at: string | null }>(),
+      this.getDailyLimit(),
     ]);
 
     if (!preArtist) throw new ApiError(401, "অবৈধ শিল্পী টোকেন।", "UNAUTHORIZED");
     const usedToday = getTodayDrawCount(preArtist.last_drew_date, preArtist.daily_draw_count, todayDhaka);
-    if (usedToday >= MAX_DAILY_DRAWINGS) {
-      throw new ApiError(403, `আজকের ${MAX_DAILY_DRAWINGS}টি আঁকা হয়ে গেছে! কাল আবার আঁকতে পারবে।`, "DAILY_LIMIT_REACHED");
+    if (usedToday >= dailyLimit) {
+      throw new ApiError(403, `আজকের ${dailyLimit}টি আঁকা হয়ে গেছে! কাল আবার আঁকতে পারবে।`, "DAILY_LIMIT_REACHED");
     }
     if (tileRow?.status === "filled") throw new ApiError(409, "এই টাইলটি ইতিমধ্যে আঁকা হয়ে গেছে।", "TILE_FILLED");
     if (!tileRow || tileRow.status !== "locked" || tileRow.locked_by !== artistId || !tileRow.lock_expires_at || tileRow.lock_expires_at <= nowIso) {
@@ -797,7 +830,7 @@ export class D1WallStore implements WallStore {
                  AND (a.last_drew_date IS NULL OR a.last_drew_date != ? OR a.daily_draw_count < ?)
              ), ?, ?, 0, ?)`,
           )
-          .bind(drawingId, x, y, x, y, artistId, nowIso, todayDhaka, MAX_DAILY_DRAWINGS, imageUrl, cleanTitle ?? null, nowIso),
+          .bind(drawingId, x, y, x, y, artistId, nowIso, todayDhaka, dailyLimit, imageUrl, cleanTitle ?? null, nowIso),
         this.db.prepare("UPDATE tiles SET status = 'filled', locked_by = NULL, lock_expires_at = NULL WHERE x = ? AND y = ?").bind(x, y),
         this.db
           .prepare("UPDATE artists SET last_drew_date = ?, daily_draw_count = CASE WHEN last_drew_date = ? THEN daily_draw_count + 1 ELSE 1 END WHERE id = ?")
@@ -829,7 +862,7 @@ export class D1WallStore implements WallStore {
         tile,
         lastDrewDate: todayDhaka,
         dailyDrawCount: usedToday + 1,
-        dailyLimit: MAX_DAILY_DRAWINGS,
+        dailyLimit,
         isFirstDrawing: Number(preArtist.prior_drawings) === 0,
       },
       stats: await this.getStats(now),
@@ -1021,6 +1054,7 @@ export class D1WallStore implements WallStore {
     return {
       theme: await this.getTheme(),
       dailyPrompt: await this.getDailyPrompt(),
+      dailyLimit: await this.getDailyLimit(),
       stats: {
         totalDrawings: Number(countsRow?.total_drawings ?? 0),
         hiddenDrawings: Number(countsRow?.hidden_drawings ?? 0),
@@ -1037,8 +1071,22 @@ export class D1WallStore implements WallStore {
 
   async adminModerate(
     action: AdminAction,
-    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null },
+    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; dailyLimit?: number },
   ): Promise<AdminModerationOutcome> {
+    if (action === "set_limit") {
+      const parsedLimit = parseDailyLimitSetting(params.dailyLimit);
+      if (parsedLimit === null) {
+        throw new ApiError(400, `দৈনিক সীমা ${MIN_DAILY_DRAWINGS} থেকে ${MAX_DAILY_DRAWINGS_CAP}-এর মধ্যে পূর্ণসংখ্যা হতে হবে।`, "INVALID_DAILY_LIMIT");
+      }
+      await this.db
+        .prepare(
+          "INSERT INTO wall_settings (key, value, updated_at) VALUES ('daily_limit', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(String(parsedLimit), new Date().toISOString())
+        .run();
+      return { ok: true, action, dailyLimit: parsedLimit };
+    }
+
     if (action === "set_prompt") {
       const cleanPrompt = typeof params.prompt === "string" ? params.prompt.replace(/\s+/g, " ").trim().slice(0, 80) : "";
       if (!cleanPrompt) {
@@ -1193,6 +1241,7 @@ export class MemoryWallStore implements WallStore {
   private rates = new Map<string, { count: number; windowStart: number }>();
   private wallTheme: WallTheme = DEFAULT_WALL_THEME;
   private dailyPrompt: string | null = null;
+  private dailyLimit: number = MAX_DAILY_DRAWINGS;
 
   private checkRateLimit(key: string, limit: number, windowMs: number, now: Date) {
     const nowMs = now.getTime();
@@ -1222,7 +1271,7 @@ export class MemoryWallStore implements WallStore {
       recoveryCode,
       lastDrewDate: null,
       dailyDrawCount: 0,
-      dailyLimit: MAX_DAILY_DRAWINGS,
+      dailyLimit: this.dailyLimit,
       hasDrawnBefore: false,
     };
   }
@@ -1246,7 +1295,7 @@ export class MemoryWallStore implements WallStore {
       recoveryCode: normalized,
       lastDrewDate: artist.lastDrewDate,
       dailyDrawCount: getTodayDrawCount(artist.lastDrewDate, artist.dailyDrawCount, todayDhaka),
-      dailyLimit: MAX_DAILY_DRAWINGS,
+      dailyLimit: this.dailyLimit,
       hasDrawnBefore: artist.drawingCount > 0,
     };
   }
@@ -1263,7 +1312,7 @@ export class MemoryWallStore implements WallStore {
       token,
       lastDrewDate: artist.lastDrewDate,
       dailyDrawCount: getTodayDrawCount(artist.lastDrewDate, artist.dailyDrawCount, todayDhaka),
-      dailyLimit: MAX_DAILY_DRAWINGS,
+      dailyLimit: this.dailyLimit,
       hasDrawnBefore: artist.drawingCount > 0,
     };
   }
@@ -1333,6 +1382,7 @@ export class MemoryWallStore implements WallStore {
       totalFrontierTiles: totalFilledTiles === 0 ? 1 : 0,
       totalLockedTiles,
       totalArtists: artistSet.size,
+      dailyLimit: this.dailyLimit,
       theme: this.wallTheme,
       dailyPrompt: this.dailyPrompt,
       activeCoords,
@@ -1386,8 +1436,8 @@ export class MemoryWallStore implements WallStore {
     if (!artist) throw new ApiError(401, "অবৈধ শিল্পী টোকেন।", "UNAUTHORIZED");
     const todayDhaka = getDhakaDateString(now);
     const usedToday = getTodayDrawCount(artist.lastDrewDate, artist.dailyDrawCount, todayDhaka);
-    if (usedToday >= MAX_DAILY_DRAWINGS) {
-      throw new ApiError(403, `আজকের ${MAX_DAILY_DRAWINGS}টি আঁকা হয়ে গেছে! কাল আবার আঁকতে পারবে।`, "DAILY_LIMIT_REACHED");
+    if (usedToday >= this.dailyLimit) {
+      throw new ApiError(403, `আজকের ${this.dailyLimit}টি আঁকা হয়ে গেছে! কাল আবার আঁকতে পারবে।`, "DAILY_LIMIT_REACHED");
     }
 
     const nowIso = now.toISOString();
@@ -1446,8 +1496,8 @@ export class MemoryWallStore implements WallStore {
     if (!artist) throw new ApiError(401, "অবৈধ শিল্পী টোকেন।", "UNAUTHORIZED");
     const todayDhaka = getDhakaDateString(now);
     const usedToday = getTodayDrawCount(artist.lastDrewDate, artist.dailyDrawCount, todayDhaka);
-    if (usedToday >= MAX_DAILY_DRAWINGS) {
-      throw new ApiError(403, `আজকের ${MAX_DAILY_DRAWINGS}টি আঁকা হয়ে গেছে! কাল আবার আঁকতে পারবে।`, "DAILY_LIMIT_REACHED");
+    if (usedToday >= this.dailyLimit) {
+      throw new ApiError(403, `আজকের ${this.dailyLimit}টি আঁকা হয়ে গেছে! কাল আবার আঁকতে পারবে।`, "DAILY_LIMIT_REACHED");
     }
 
     const nowIso = now.toISOString();
@@ -1496,7 +1546,7 @@ export class MemoryWallStore implements WallStore {
         tile,
         lastDrewDate: todayDhaka,
         dailyDrawCount: nextDailyCount,
-        dailyLimit: MAX_DAILY_DRAWINGS,
+        dailyLimit: this.dailyLimit,
         isFirstDrawing,
       },
       stats: this.computeStats(nowIso),
@@ -1630,6 +1680,7 @@ export class MemoryWallStore implements WallStore {
     return {
       theme: this.wallTheme,
       dailyPrompt: this.dailyPrompt,
+      dailyLimit: this.dailyLimit,
       stats: {
         totalDrawings: drawings.length,
         hiddenDrawings,
@@ -1646,8 +1697,17 @@ export class MemoryWallStore implements WallStore {
 
   async adminModerate(
     action: AdminAction,
-    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null },
+    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; dailyLimit?: number },
   ): Promise<AdminModerationOutcome> {
+    if (action === "set_limit") {
+      const parsedLimit = parseDailyLimitSetting(params.dailyLimit);
+      if (parsedLimit === null) {
+        throw new ApiError(400, `দৈনিক সীমা ${MIN_DAILY_DRAWINGS} থেকে ${MAX_DAILY_DRAWINGS_CAP}-এর মধ্যে পূর্ণসংখ্যা হতে হবে।`, "INVALID_DAILY_LIMIT");
+      }
+      this.dailyLimit = parsedLimit;
+      return { ok: true, action, dailyLimit: parsedLimit };
+    }
+
     if (action === "set_prompt") {
       const cleanPrompt = typeof params.prompt === "string" ? params.prompt.replace(/\s+/g, " ").trim().slice(0, 80) : "";
       this.dailyPrompt = cleanPrompt || null;
@@ -2186,7 +2246,7 @@ export async function handleApiRequest(
       await requireAdmin(request, env, store, clientKey);
       const body = await readJsonBody(request);
       const action = body.action as AdminAction;
-      if (!["hide", "unhide", "dismiss_reports", "delete", "unlock", "reset_all_limits", "clear_wall", "set_theme", "set_prompt"].includes(action)) {
+      if (!["hide", "unhide", "dismiss_reports", "delete", "unlock", "reset_all_limits", "clear_wall", "set_theme", "set_prompt", "set_limit"].includes(action)) {
         throw new ApiError(400, "অবৈধ অ্যাডমিন অ্যাকশন।", "INVALID_ACTION");
       }
       const outcome = await store.adminModerate(action, {
@@ -2195,9 +2255,17 @@ export async function handleApiRequest(
         y: typeof body.y === "number" ? body.y : undefined,
         theme: isWallTheme(body.theme) ? body.theme : undefined,
         prompt: typeof body.prompt === "string" || body.prompt === null ? body.prompt : undefined,
+        dailyLimit:
+          typeof body.daily_limit === "number"
+            ? body.daily_limit
+            : typeof body.dailyLimit === "number"
+              ? body.dailyLimit
+              : undefined,
       });
 
-      if (outcome.action === "set_prompt") {
+      if (outcome.action === "set_limit" && outcome.dailyLimit !== undefined) {
+        await broadcastEvent(env, { type: "limit_changed", dailyLimit: outcome.dailyLimit }, waitUntil);
+      } else if (outcome.action === "set_prompt") {
         await broadcastEvent(env, { type: "prompt_changed", prompt: outcome.prompt ?? null }, waitUntil);
       } else if (outcome.action === "set_theme" && outcome.theme) {
         await broadcastEvent(env, { type: "theme_changed", theme: outcome.theme }, waitUntil);

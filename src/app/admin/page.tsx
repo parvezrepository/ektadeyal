@@ -21,6 +21,7 @@ export default function AdminPage() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClearWall, setConfirmClearWall] = useState(false);
   const [promptInput, setPromptInput] = useState("");
+  const [limitInput, setLimitInput] = useState<number>(5);
 
   const loadOverview = useCallback(async (adminSecret: string) => {
     setLoading(true);
@@ -42,6 +43,7 @@ export default function AdminPage() {
       setSecret(adminSecret);
       setOverview(data);
       setPromptInput(data.dailyPrompt ?? "");
+      setLimitInput(data.dailyLimit ?? 5);
       try {
         window.sessionStorage.setItem(ADMIN_SESSION_KEY, adminSecret);
       } catch { }
@@ -70,7 +72,7 @@ export default function AdminPage() {
 
   const handleModerate = async (
     action: AdminAction,
-    params: { drawing_id?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null },
+    params: { drawing_id?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; daily_limit?: number },
   ) => {
     if (!secret) return;
     setActionStatus(null);
@@ -94,7 +96,9 @@ export default function AdminPage() {
           ? "সবার ডেইলি লিমিট রিসেট হয়েছে — এখনই সবাই আবার আঁকতে পারবে!"
           : action === "set_theme"
             ? "দেয়ালের থিম সফলভাবে পরিবর্তন করা হয়েছে!"
-            : action === "set_prompt"
+            : action === "set_limit"
+              ? `সবার দৈনিক আঁকার লিমিট এখন ${params.daily_limit ?? ""}টি সেট করা হয়েছে!`
+              : action === "set_prompt"
               ? params.prompt
                 ? "আজকের চ্যালেঞ্জ প্রম্পট দেয়ালে লাইভ সেট হয়েছে!"
                 : "আজকের চ্যালেঞ্জ প্রম্পট মুছে ফেলা হয়েছে।"
@@ -333,6 +337,90 @@ export default function AdminPage() {
               </button>
             ))}
           </div>
+        </section>
+
+        <section className="wall-card space-y-2.5 bg-[#FFFDF8] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-heading text-base font-bold">🔢 দৈনিক আঁকার লিমিট (Daily Draw Limit)</h2>
+              <p className="text-xs text-[#1F2430]/70">
+                প্রতিদিন একজন শিল্পী সর্বোচ্চ কয়টি ছবি/লেখা বসাতে পারবে তা নির্ধারণ করো (১ থেকে ১০০)।
+              </p>
+            </div>
+            <span
+              data-testid="admin-current-limit-badge"
+              className="rounded-full border border-[#1F2430] bg-[#E6F7F5] px-2.5 py-0.5 text-[11px] font-bold text-[#0E9594]"
+            >
+              বর্তমান লিমিট: {overview.dailyLimit}টি/দিন
+            </span>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleModerate("set_limit", { daily_limit: limitInput });
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <div className="flex items-center overflow-hidden rounded-xl border-2 border-[#1F2430] bg-[#FFF7E8]">
+              <button
+                type="button"
+                aria-label="লিমিট কমাও"
+                data-testid="admin-limit-dec"
+                onClick={() => setLimitInput((v) => Math.max(1, v - 1))}
+                className="cursor-pointer px-3 py-1.5 text-sm font-bold hover:bg-[#FFC53D]/40"
+              >
+                −
+              </button>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                step={1}
+                data-testid="admin-limit-input"
+                value={limitInput}
+                onChange={(e) => {
+                  const n = Number.parseInt(e.target.value, 10);
+                  setLimitInput(Number.isFinite(n) ? Math.max(1, Math.min(100, n)) : 1);
+                }}
+                className="w-16 bg-transparent py-1.5 text-center text-sm font-bold tabular-nums focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label="লিমিট বাড়াও"
+                data-testid="admin-limit-inc"
+                onClick={() => setLimitInput((v) => Math.min(100, v + 1))}
+                className="cursor-pointer px-3 py-1.5 text-sm font-bold hover:bg-[#FFC53D]/40"
+              >
+                +
+              </button>
+            </div>
+            <button
+              type="submit"
+              data-testid="admin-save-limit-btn"
+              className="wall-btn cursor-pointer bg-[#0E9594] px-3.5 py-1.5 text-xs font-bold text-white"
+            >
+              লিমিট সেট করো
+            </button>
+            <div className="flex flex-wrap gap-1.5">
+              {[1, 3, 5, 10, 20, 50].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => {
+                    setLimitInput(preset);
+                    void handleModerate("set_limit", { daily_limit: preset });
+                  }}
+                  className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                    overview.dailyLimit === preset
+                      ? "border-[#1F2430] bg-[#FFC53D] text-[#1F2430]"
+                      : "border-[#1F2430]/25 bg-[#FFF7E8] hover:border-[#1F2430]"
+                  }`}
+                >
+                  {preset}টি
+                </button>
+              ))}
+            </div>
+          </form>
         </section>
 
         <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">

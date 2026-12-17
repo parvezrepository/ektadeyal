@@ -1173,6 +1173,12 @@ export function WallShell() {
       } else if (ev.type === "prompt_changed") {
         setStats((prev) => (prev ? { ...prev, dailyPrompt: ev.prompt } : prev));
         showToast(ev.prompt ? `নতুন চ্যালেঞ্জ: ${ev.prompt}` : "আজকের চ্যালেঞ্জ সরানো হয়েছে।");
+      } else if (ev.type === "limit_changed") {
+        setStats((prev) => (prev ? { ...prev, dailyLimit: ev.dailyLimit } : prev));
+        if (identityRef.current) {
+          persistIdentity({ ...identityRef.current, dailyLimit: ev.dailyLimit });
+        }
+        showToast(`দৈনিক আঁকার লিমিট এখন ${toBanglaDigits(ev.dailyLimit)}টি করা হয়েছে!`);
       } else if (ev.type === "tile_locked") {
         tileCacheRef.current.upsertTile({
           id: `${ev.x},${ev.y}`,
@@ -1913,7 +1919,7 @@ export function WallShell() {
   const handleStartDrawingAt = useCallback(
     async (targetX: number, targetY: number, autoFallback = true) => {
       const idCur = identityRef.current;
-      const limitCur = idCur?.dailyLimit ?? 5;
+      const limitCur = idCur?.dailyLimit ?? stats?.dailyLimit ?? 5;
       const usedCur = idCur?.lastDrewDate === todayDhaka ? (idCur.dailyDrawCount ?? 1) : 0;
       const leftCur = Math.max(0, limitCur - usedCur);
       if (idCur && leftCur === 0) {
@@ -1951,7 +1957,7 @@ export function WallShell() {
         }
         const latestCur = identityRef.current;
         const latestUsed = latestCur?.lastDrewDate === todayDhaka ? (latestCur.dailyDrawCount ?? 0) : 0;
-        if (latestCur && latestUsed >= (latestCur.dailyLimit ?? 5)) {
+        if (latestCur && latestUsed >= (latestCur.dailyLimit ?? stats?.dailyLimit ?? 5)) {
           showToast(res.error ?? "আজকের সীমা পূর্ণ হয়েছে, কাল আবার আঁকতে পারবে!");
           return;
         }
@@ -1963,7 +1969,7 @@ export function WallShell() {
       }
       showToast("ব্যস্ততা বেশি — অন্য একটি খালি জায়গায় ক্লিক করো!");
     },
-    [claimCoord, findOpenCoordNear, persistIdentity, showToast, todayDhaka],
+    [claimCoord, findOpenCoordNear, persistIdentity, showToast, stats?.dailyLimit, todayDhaka],
   );
 
   const handleEmptyWallClick = useCallback(
@@ -2060,7 +2066,7 @@ export function WallShell() {
       setCacheRevision((r) => r + 1);
 
       const nextCount = body.dailyDrawCount ?? ((artist.lastDrewDate === body.lastDrewDate ? (artist.dailyDrawCount ?? 0) : 0) + 1);
-      const limit = body.dailyLimit ?? artist.dailyLimit ?? 5;
+      const limit = body.dailyLimit ?? artist.dailyLimit ?? stats?.dailyLimit ?? 5;
       const updated: ArtistIdentity = {
         ...artist,
         lastDrewDate: body.lastDrewDate,
@@ -2081,7 +2087,7 @@ export function WallShell() {
       });
       return { ok: true };
     },
-    [ensureIdentity, findOpenCoordNear, persistIdentity, studioCoord],
+    [ensureIdentity, findOpenCoordNear, persistIdentity, stats?.dailyLimit, studioCoord],
   );
 
   const handleSaveName = async (event: React.FormEvent) => {
@@ -2197,7 +2203,7 @@ export function WallShell() {
     [ensureIdentity, selectedTile],
   );
 
-  const dailyLimit = identity?.dailyLimit ?? 5;
+  const dailyLimit = identity?.dailyLimit ?? stats?.dailyLimit ?? 5;
   const usedToday = identity?.lastDrewDate === todayDhaka ? (identity.dailyDrawCount ?? 1) : 0;
   const remainingToday = Math.max(0, dailyLimit - usedToday);
   const drewToday = remainingToday <= 0;
@@ -2216,9 +2222,17 @@ export function WallShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studioCoord, cacheRevision]);
 
-  const handleStatsUpdate = useCallback((nextStats: WallStats) => {
-    setStats(nextStats);
-    if (
+  const handleStatsUpdate = useCallback(
+    (nextStats: WallStats) => {
+      setStats(nextStats);
+      if (
+        identityRef.current &&
+        typeof nextStats.dailyLimit === "number" &&
+        identityRef.current.dailyLimit !== nextStats.dailyLimit
+      ) {
+        persistIdentity({ ...identityRef.current, dailyLimit: nextStats.dailyLimit });
+      }
+      if (
       !initialHasExplicitCenterRef.current &&
       !hasAutoCenteredFreeSpotRef.current &&
       nextStats.recommendedFreeSpot
@@ -2238,7 +2252,7 @@ export function WallShell() {
         );
       }
     }
-  }, []);
+  }, [persistIdentity]);
 
   const wallTheme: WallTheme = stats?.theme ?? DEFAULT_WALL_THEME;
   const activeCoords = stats?.activeCoords ?? [];

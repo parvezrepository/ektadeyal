@@ -216,6 +216,7 @@ export interface WallStats {
   totalFrontierTiles: number;
   totalLockedTiles: number;
   totalArtists: number;
+  dailyLimit?: number;
   theme?: WallTheme;
   dailyPrompt?: string | null;
   topTile?: { x: number; y: number; totalReactions: number } | null;
@@ -377,6 +378,7 @@ export type WallRealtimeEvent =
   | { type: "wall_cleared" }
   | { type: "theme_changed"; theme: WallTheme }
   | { type: "prompt_changed"; prompt: string | null }
+  | { type: "limit_changed"; dailyLimit: number }
   | { type: "avatar_state"; avatar: AvatarState }
   | { type: "avatar_leave"; id: string }
   | { type: "batch"; events: WallRealtimeEvent[] };
@@ -457,6 +459,7 @@ export interface AdminLockRow {
 export interface AdminOverviewResponse {
   theme: WallTheme;
   dailyPrompt?: string | null;
+  dailyLimit: number;
   stats: {
     totalDrawings: number;
     hiddenDrawings: number;

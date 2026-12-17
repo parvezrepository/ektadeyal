@@ -630,6 +630,20 @@ describe("Identity, PNG validation, concurrency locking, daily limit & reports",
     expect(tlAfterTheme.theme).toBe("bamboo");
 
     expect(reactOutcome.stats.recommendedFreeSpot).toBeDefined();
+
+    // Admin can dynamically raise or lower the daily drawing limit and enforce it
+    const limitOutcome = await store.adminModerate("set_limit", { dailyLimit: 2 });
+    expect(limitOutcome.dailyLimit).toBe(2);
+    await expect(store.adminModerate("set_limit", { dailyLimit: 0 })).rejects.toThrow(/দৈনিক সীমা/);
+    const limitedArtist = await store.createArtist("লিমিট টেস্ট");
+    expect(limitedArtist.dailyLimit).toBe(2);
+    for (const cx of [30, 31]) {
+      await store.claimTile(limitedArtist.id, cx, 0, "limit-ip");
+      await store.submitTile(limitedArtist.id, cx, 0, pngBytes, "limit-ip");
+    }
+    await expect(store.claimTile(limitedArtist.id, 32, 0, "limit-ip")).rejects.toThrow(/আজকের 2টি আঁকা হয়ে গেছে/);
+    await store.adminModerate("set_limit", { dailyLimit: 5 });
+
     await store.adminModerate("clear_wall", {});
     const afterClear = await store.getViewportTiles({ minX: -5, maxX: 25, minY: -5, maxY: 25 });
     expect(afterClear.tiles).toHaveLength(0);
