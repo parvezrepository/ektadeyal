@@ -7,7 +7,6 @@ import {
   DEFAULT_WALL_THEME,
   FUN_STAMPS,
   MAX_HISTORY_STEPS,
-  STUDIO_DURATION_SECONDS,
   drawShapeOnContext,
   floodFillPixels,
   getWallSurfaceStyle,
@@ -72,7 +71,6 @@ export function DrawingStudio({
   const [canvasPan, setCanvasPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showNeighbors, setShowNeighbors] = useState<boolean>(true);
 
-  const [secondsLeft, setSecondsLeft] = useState<number>(STUDIO_DURATION_SECONDS);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorInfo, setErrorInfo] = useState<{ message: string; expired?: boolean } | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false);
@@ -95,7 +93,6 @@ export function DrawingStudio({
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const strokePointsRef = useRef<{ x: number; y: number }[]>([]);
   const isSubmittingRef = useRef<boolean>(false);
-  const hasAutoSubmittedRef = useRef<boolean>(false);
 
   const syncHistoryMeta = useCallback(() => {
     setHistoryMeta({
@@ -216,8 +213,16 @@ export function DrawingStudio({
     setErrorInfo(null);
 
     try {
+      const dataUrl = canvas.toDataURL("image/png");
       const cleanTitle = caption.trim() || undefined;
-      const res = await onSubmitDrawing(canvas.toDataURL("image/png"), cleanTitle);
+      let res = await onSubmitDrawing(dataUrl, cleanTitle);
+      if (!res.ok && res.code === "LOCK_EXPIRED") {
+        // Silently re-claim the spot once if the user drew past the server lock window
+        const reclaimed = await onReclaimLock();
+        if (reclaimed.ok) {
+          res = await onSubmitDrawing(dataUrl, cleanTitle);
+        }
+      }
       if (!res.ok) {
         const isExpired = res.code === "LOCK_EXPIRED";
         setErrorInfo({
@@ -229,22 +234,17 @@ export function DrawingStudio({
       isSubmittingRef.current = false;
       setSubmitting(false);
     }
-  }, [caption, onSubmitDrawing]);
+  }, [caption, onReclaimLock, onSubmitDrawing]);
 
-  // 60-second countdown timer + auto-submit at 0
+  // Keep tile lock alive silently every 4 minutes while user draws without time pressure
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    if (secondsLeft === 0 && !hasAutoSubmittedRef.current) {
-      hasAutoSubmittedRef.current = true;
-      void executeSubmit();
-    }
-  }, [secondsLeft, executeSubmit]);
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        void onReclaimLock().catch(() => undefined);
+      }
+    }, 240_000);
+    return () => window.clearInterval(id);
+  }, [onReclaimLock]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -558,17 +558,7 @@ export function DrawingStudio({
       setErrorInfo({ message: res.error ?? "আবার লক নেওয়া যায়নি।" });
       return;
     }
-    setSecondsLeft(STUDIO_DURATION_SECONDS);
-    hasAutoSubmittedRef.current = false;
   };
-
-  const isUrgent = secondsLeft <= 10;
-  const mins = Math.floor(secondsLeft / 60);
-  const secs = secondsLeft % 60;
-  const formattedTime = `${mins}:${String(secs).padStart(2, "0")}`;
-  const ringRadius = 18;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringProgress = ringCircumference * (1 - secondsLeft / STUDIO_DURATION_SECONDS);
 
   return (
     <div
@@ -584,40 +574,9 @@ export function DrawingStudio({
           <span className="rounded-xl border-2 border-[#1F2430] bg-[#FFC53D] px-2.5 py-1 font-mono text-xs font-bold shadow-[2px_2px_0_#1F2430]">
             টাইল ({x}, {y})
           </span>
-
-          {/* 60-second Countdown Ring */}
-          <div
-            data-testid="studio-timer"
-            data-urgent={isUrgent ? "true" : "false"}
-            className={`flex items-center gap-1.5 rounded-full border-2 border-[#1F2430] px-2.5 py-0.5 ${
-              isUrgent ? "animate-pulse bg-[#FEE2E2] text-[#DC2626]" : "bg-[#FFF7E8] text-[#1F2430]"
-            }`}
-          >
-            <svg className="h-8 w-8 -rotate-90" viewBox="0 0 44 44" aria-hidden="true">
-              <circle
-                cx="22"
-                cy="22"
-                r={ringRadius}
-                fill="none"
-                stroke="rgba(31,36,48,0.15)"
-                strokeWidth="4"
-              />
-              <circle
-                cx="22"
-                cy="22"
-                r={ringRadius}
-                fill="none"
-                stroke={isUrgent ? "#DC2626" : "#0E9594"}
-                strokeWidth="4"
-                strokeLinecap="round"
-                strokeDasharray={ringCircumference}
-                strokeDashoffset={ringProgress}
-              />
-            </svg>
-            <span className="min-w-[2.6rem] font-mono text-sm font-bold tabular-nums">
-              {formattedTime}
-            </span>
-          </div>
+          <span className="hidden rounded-full border border-[#1F2430]/25 bg-[#FFF7E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#1F2430]/75 sm:inline-block">
+            ✨ সময়সীমা নেই — আরামে আঁকো বা লেখো
+          </span>
         </div>
 
         <div className="flex items-center gap-2">

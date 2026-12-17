@@ -87,11 +87,10 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     expect(consoleErrors).toEqual([]);
   });
 
-  test("Phase 2 (mobile 390x844): claims (0,0), uses Studio tools, auto-submits at 0s, and shows recovery card", async ({
+  test("Phase 2 (mobile 390x844): claims (0,0), uses Studio tools without countdown, submits, and shows recovery card", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.clock.install();
     await page.goto("/");
     await waitForWallReady(page);
 
@@ -115,7 +114,7 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     const studio = page.getByTestId("drawing-studio");
     await expect(studio).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId("studio-rules-banner")).toBeVisible();
-    await expect(page.getByTestId("studio-timer")).toContainText("5:00");
+    await expect(page.getByTestId("studio-timer")).toHaveCount(0);
 
     const preview = page.getByTestId("studio-preview-canvas");
     const box = (await preview.boundingBox())!;
@@ -154,11 +153,7 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await page.getByRole("button", { name: "লেখা বসাও" }).click();
     await page.getByTestId("studio-title-input").fill("রঙিন সকাল");
 
-    // Advance 292s (out of 300s 5-min timer) -> urgent last 10s, then 9s -> auto-submit
-    await page.clock.runFor(292_000);
-    await expect(page.getByTestId("studio-timer")).toHaveAttribute("data-urgent", "true");
-
-    await page.clock.runFor(9_000);
+    await page.getByRole("button", { name: "দেয়ালে বসাও" }).click();
     await expect(studio).toHaveCount(0, { timeout: 10_000 });
 
     const firstCard = page.getByTestId("first-draw-recovery-card");

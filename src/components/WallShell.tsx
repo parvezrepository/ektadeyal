@@ -2336,8 +2336,8 @@ export function WallShell() {
             <button
               type="button"
               data-testid="toggle-avatar-btn"
-              aria-label="ক্যারেক্টার মোড"
-              title="ক্যারেক্টার অন/অফ করো"
+              aria-label="হাঁটো ও লাইভ চ্যাট করো"
+              title="পেন্সিল ক্যারেক্টার নিয়ে দেয়ালে ঘোরো ও লাইভ চ্যাট করো"
               aria-pressed={showPencil}
               onClick={() => {
                 if (showPencil) {
@@ -2374,6 +2374,7 @@ export function WallShell() {
                 <circle cx="11.5" cy="9.5" r="1" fill="#FFFDF8" />
                 <path d="M8.2 21.5 L7.5 23.2 M11.8 21.5 L12.5 23.2" stroke="#1F2430" strokeWidth="1.6" strokeLinecap="round" />
               </svg>
+              <span className="whitespace-nowrap">{showPencil ? "চ্যাট চালু" : "হাঁটো ও চ্যাট"}</span>
               {nearbyCount > 0 ? (
                 <span className="rounded-full bg-[#FF6B4A] px-1.5 py-0.2 text-[10px] font-bold text-white">
                   {toBanglaDigits(nearbyCount)}
@@ -3024,7 +3025,10 @@ export function WallShell() {
                 🛡️ <strong>কমিউনিটি ও মডারেশন:</strong> খারাপ বা স্প্যাম ছবি দেখলে ক্লিক করে <strong>রিপোর্ট</strong> করো — ৩টি রিপোর্টে ছবি অটো-লুকিয়ে যায় এবং অ্যাডমিন স্থায়ীভাবে মুছে দেন।
               </li>
               <li className="rounded-xl border border-[#1F2430]/15 bg-[#FFF7E8] px-3 py-2">
-                ⏳ <strong>দিনে ৫টা সুযোগ:</strong> প্রতিদিন ৫টি টাইল আঁকা যাবে (রাত ১২:০০টায় রিসেট), প্রতিবার ৫ মিনিট সময় — একবার দেয়ালে বসলে তা আর এডিট করা যায় না।
+                ✏️ <strong>হাঁটো ও লাইভ চ্যাট:</strong> উপরের <strong>&ldquo;হাঁটো ও চ্যাট&rdquo;</strong> বাটনে ক্লিক করলে পেন্সিল ক্যারেক্টার আসবে — ঘুরে ঘুরে অন্যদের সাথে কথা বলতে পারবে।
+              </li>
+              <li className="rounded-xl border border-[#1F2430]/15 bg-[#FFF7E8] px-3 py-2">
+                ⏳ <strong>দৈনিক সুযোগ:</strong> প্রতিদিন নির্দিষ্ট সংখ্যক টাইল আঁকা বা লেখা যাবে (রাত ১২:০০টায় রিসেট), সময়ের কোনো তাড়া নেই — একবার দেয়ালে বসলে তা আর এডিট করা যায় না।
               </li>
             </ul>
 
