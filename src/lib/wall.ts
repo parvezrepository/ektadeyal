@@ -1048,7 +1048,7 @@ export class TileCache {
 
 // --- Studio drawing helpers ---
 
-export type StudioTool = "brush" | "eraser" | "fill" | "line" | "rect" | "circle" | "triangle" | "text" | "stamp";
+export type StudioTool = "brush" | "eraser" | "fill" | "eyedropper" | "line" | "rect" | "circle" | "triangle" | "text" | "stamp";
 
 export const FUN_STAMPS: readonly string[] = ["❤️", "⭐", "🌸", "🔥", "😂", "✨", "☀️", "🎨"];
 

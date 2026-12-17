@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 async function waitForWallReady(page: Page) {
-  await expect(page.getByText("একটা দেয়াল")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "একটা দেয়াল", exact: true })).toBeVisible();
   await expect(page.getByText(/এখন পর্যন্ত \d+টা ছবি, \d+ জন শিল্পী/)).toBeVisible({
     timeout: 15_000,
   });
@@ -23,6 +23,23 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await expect(page.getByText(/google|sign in|log in/i)).toHaveCount(0);
     await expect(page.getByText("আজ আঁকা বাকি")).toBeVisible();
     await expect(page.getByRole("button", { name: /কেন্দ্রে ফিরো/ })).toBeVisible();
+
+    // First-visitor light guide + skip & sound mute toggle (default muted)
+    const guide = page.getByTestId("first-visitor-guide");
+    await expect(guide).toBeVisible();
+    await page.getByTestId("onboarding-next-btn").click();
+    await expect(guide).toContainText("২/৩");
+    await page.getByTestId("onboarding-skip-btn").click();
+    await expect(guide).toHaveCount(0);
+
+    const soundBtn = page.getByTestId("toggle-sound-btn");
+    await expect(soundBtn).toHaveAttribute("aria-pressed", "false");
+    await expect(soundBtn).toContainText("মিউট");
+    await soundBtn.click();
+    await expect(soundBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(soundBtn).toContainText("সাউন্ড");
+    await soundBtn.click();
+    await expect(soundBtn).toHaveAttribute("aria-pressed", "false");
 
     // Clean start: soft floating invite at (0,0) and zero boxy "+" frontier tiles
     const originInvite = page.getByTestId("origin-invite-btn");
@@ -142,10 +159,31 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await page.getByTestId("confirm-clear-btn").click();
     await page.getByTestId("studio-undo").click();
 
-    // Sticker stamp, inline text tool & optional caption
+    // Eyedropper picks color from drawn canvas and auto-switches back to Brush
+    await page.getByTestId("tool-eyedropper").click();
+    await page.mouse.click(box.x + 80, box.y + 170);
+    await expect(page.getByTestId("eyedropper-hint")).toBeVisible();
+    await expect(page.getByTestId("tool-brush")).toHaveAttribute("aria-pressed", "true");
+
+    // Sticker stamp, draggable text preview + inline text tool & optional caption
     await page.getByTestId("tool-stamp").click();
     await page.getByTestId("stamp-⭐").click();
     await page.mouse.click(box.x + 120, box.y + 90);
+    await page.getByTestId("tool-text").click();
+    await page.mouse.click(box.x + 100, box.y + 110);
+    await expect(page.getByTestId("studio-text-prompt")).toBeVisible();
+    await page.getByPlaceholder("বাংলা বা ইংরেজিতে লিখো…").fill("হ্যালো");
+    await page.getByTestId("text-drag-preview-btn").click();
+    const floatingTextEl = page.getByTestId("floating-text-overlay");
+    await expect(floatingTextEl).toBeVisible();
+    const ftBox = (await floatingTextEl.boundingBox())!;
+    await page.mouse.move(ftBox.x + ftBox.width / 2, ftBox.y + ftBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(ftBox.x + ftBox.width / 2 + 24, ftBox.y + ftBox.height / 2 + 16, { steps: 3 });
+    await page.mouse.up();
+    await page.getByTestId("floating-text-commit-btn").click();
+    await expect(floatingTextEl).toHaveCount(0);
+
     await page.getByTestId("tool-text").click();
     await page.mouse.click(box.x + 140, box.y + 160);
     await expect(page.getByTestId("studio-text-prompt")).toBeVisible();

@@ -7,6 +7,7 @@ import {
   DEFAULT_WALL_THEME,
   FUN_STAMPS,
   MAX_HISTORY_STEPS,
+  WALL_THEME_META,
   drawShapeOnContext,
   floodFillPixels,
   getWallSurfaceStyle,
@@ -32,6 +33,7 @@ const TOOL_ITEMS: readonly { id: StudioTool; label: string; keyHint?: string }[]
   { id: "brush", label: "ব্রাশ", keyHint: "B" },
   { id: "eraser", label: "ইরেজার", keyHint: "E" },
   { id: "fill", label: "ফিল", keyHint: "F" },
+  { id: "eyedropper", label: "রঙ তোলো", keyHint: "I" },
   { id: "line", label: "লাইন", keyHint: "L" },
   { id: "rect", label: "আয়ত", keyHint: "R" },
   { id: "circle", label: "বৃত্ত", keyHint: "C" },
@@ -39,6 +41,10 @@ const TOOL_ITEMS: readonly { id: StudioTool; label: string; keyHint?: string }[]
   { id: "text", label: "লেখা", keyHint: "T" },
   { id: "stamp", label: "স্টিকার" },
 ];
+
+function rgbToHex(r: number, g: number, b: number): string {
+  return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0")).join("")}`;
+}
 
 export function DrawingStudio({
   x,
@@ -79,6 +85,8 @@ export function DrawingStudio({
   const [activeStamp, setActiveStamp] = useState<string>(FUN_STAMPS[0]);
   const [pendingTextCoord, setPendingTextCoord] = useState<{ x: number; y: number } | null>(null);
   const [textInput, setTextInput] = useState<string>("");
+  const [floatingText, setFloatingText] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [pickedHint, setPickedHint] = useState<string | null>(null);
 
   const historyRef = useRef<ImageData[]>([]);
   const historyIndexRef = useRef<number>(-1);
@@ -87,12 +95,33 @@ export function DrawingStudio({
     length: 1,
   });
 
-  // Active pointer tracking for strict palm rejection (ignore second touch while drawing)
+  // Active pointer tracking for strict palm rejection & 2-finger pinch-zoom / pan
   const activePointerIdRef = useRef<number | null>(null);
   const startPointRef = useRef<{ x: number; y: number } | null>(null);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const strokePointsRef = useRef<{ x: number; y: number }[]>([]);
   const isSubmittingRef = useRef<boolean>(false);
+  const stagePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const isPinchingRef = useRef<boolean>(false);
+  const textDragRef = useRef<{ pointerId: number; startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const pickedHintTimerRef = useRef<number | null>(null);
+
+  const showPickedColor = useCallback((hex: string) => {
+    setColor(hex);
+    setTool("brush");
+    setPickedHint(`রঙ নেওয়া হয়েছে: ${hex.toUpperCase()}`);
+    if (pickedHintTimerRef.current !== null) window.clearTimeout(pickedHintTimerRef.current);
+    pickedHintTimerRef.current = window.setTimeout(() => {
+      pickedHintTimerRef.current = null;
+      setPickedHint(null);
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pickedHintTimerRef.current !== null) window.clearTimeout(pickedHintTimerRef.current);
+    };
+  }, []);
 
   const syncHistoryMeta = useCallback(() => {
     setHistoryMeta({
@@ -268,6 +297,10 @@ export function DrawingStudio({
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
         return;
       }
+      if (floatingText) {
+        if (event.key === "Escape") setFloatingText(null);
+        return;
+      }
       if (pendingTextCoord) {
         if (event.key === "Escape") setPendingTextCoord(null);
         return;
@@ -297,6 +330,7 @@ export function DrawingStudio({
       if (key === "b") setTool("brush");
       else if (key === "e") setTool("eraser");
       else if (key === "f") setTool("fill");
+      else if (key === "i") setTool("eyedropper");
       else if (key === "l") setTool("line");
       else if (key === "r") setTool("rect");
       else if (key === "c") setTool("circle");
@@ -312,7 +346,7 @@ export function DrawingStudio({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleRedo, handleUndo, pendingTextCoord, showCancelConfirm, showClearConfirm]);
+  }, [floatingText, handleRedo, handleUndo, pendingTextCoord, showCancelConfirm, showClearConfirm]);
 
   const toCanvasCoords = (event: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } => {
     const canvas = previewCanvasRef.current ?? baseCanvasRef.current;
@@ -334,9 +368,77 @@ export function DrawingStudio({
     }
   };
 
+  const abortActiveStroke = () => {
+    const baseCtx = baseCanvasRef.current?.getContext("2d", { willReadFrequently: true });
+    if (baseCtx && preEraseSnapRef.current) {
+      baseCtx.putImageData(preEraseSnapRef.current, 0, 0);
+    }
+    preEraseSnapRef.current = null;
+    clearPreview();
+    activePointerIdRef.current = null;
+    startPointRef.current = null;
+    lastPointRef.current = null;
+    strokePointsRef.current = [];
+  };
+
+  const handleStagePointerDownCapture = (event: React.PointerEvent<HTMLDivElement>) => {
+    stagePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (stagePointersRef.current.size >= 2) {
+      isPinchingRef.current = true;
+      abortActiveStroke();
+    }
+  };
+
+  const handleStagePointerMoveCapture = (event: React.PointerEvent<HTMLDivElement>) => {
+    const prevPoint = stagePointersRef.current.get(event.pointerId);
+    if (!prevPoint) return;
+
+    if (stagePointersRef.current.size >= 2) {
+      let otherPoint: { x: number; y: number } | null = null;
+      for (const [id, pt] of stagePointersRef.current.entries()) {
+        if (id !== event.pointerId) {
+          otherPoint = pt;
+          break;
+        }
+      }
+      if (!otherPoint) {
+        stagePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        return;
+      }
+
+      const prevMidX = (prevPoint.x + otherPoint.x) / 2;
+      const prevMidY = (prevPoint.y + otherPoint.y) / 2;
+      const prevDist = Math.hypot(otherPoint.x - prevPoint.x, otherPoint.y - prevPoint.y);
+      stagePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+      const nextMidX = (event.clientX + otherPoint.x) / 2;
+      const nextMidY = (event.clientY + otherPoint.y) / 2;
+      const nextDist = Math.hypot(otherPoint.x - event.clientX, otherPoint.y - event.clientY);
+
+      setCanvasPan((p) => ({
+        x: Math.max(-220, Math.min(220, p.x + (nextMidX - prevMidX))),
+        y: Math.max(-220, Math.min(220, p.y + (nextMidY - prevMidY))),
+      }));
+      if (prevDist > 1 && nextDist > 1) {
+        const ratio = nextDist / prevDist;
+        setCanvasZoom((z) => Math.max(1, Math.min(3.5, Math.round(z * ratio * 100) / 100)));
+      }
+    } else {
+      stagePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+  };
+
+  const handleStagePointerEndCapture = (event: React.PointerEvent<HTMLDivElement>) => {
+    stagePointersRef.current.delete(event.pointerId);
+    if (stagePointersRef.current.size === 0) {
+      isPinchingRef.current = false;
+    }
+  };
+
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     event.preventDefault();
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (isPinchingRef.current || stagePointersRef.current.size >= 2) return;
 
     // Palm rejection: ignore any second touch/pointer while a stroke is active
     if (activePointerIdRef.current !== null) {
@@ -357,6 +459,20 @@ export function DrawingStudio({
     const base = baseCanvasRef.current;
     const baseCtx = base?.getContext("2d", { willReadFrequently: true });
     if (!base || !baseCtx) return;
+
+    if (tool === "eyedropper") {
+      const px = Math.max(0, Math.min(canvasDim - 1, Math.floor(pt.x)));
+      const py = Math.max(0, Math.min(canvasDim - 1, Math.floor(pt.y)));
+      const pixel = baseCtx.getImageData(px, py, 1, 1).data;
+      if (pixel[3] > 0) {
+        showPickedColor(rgbToHex(pixel[0], pixel[1], pixel[2]));
+      } else {
+        const themeHex = WALL_THEME_META.find((t) => t.id === wallTheme)?.bgHex ?? "#EFE5D8";
+        showPickedColor(themeHex);
+      }
+      activePointerIdRef.current = null;
+      return;
+    }
 
     if (tool === "stamp") {
       baseCtx.save();
@@ -442,6 +558,7 @@ export function DrawingStudio({
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
     event.preventDefault();
+    if (isPinchingRef.current || stagePointersRef.current.size >= 2) return;
     if (activePointerIdRef.current !== event.pointerId) return;
 
     const pt = toCanvasCoords(event);
@@ -569,6 +686,26 @@ export function DrawingStudio({
     lastPointRef.current = null;
     strokePointsRef.current = [];
   };
+
+  const commitTextAt = useCallback(
+    (rawText: string, cx: number, cy: number) => {
+      const clean = rawText.trim();
+      const baseCtx = baseCanvasRef.current?.getContext("2d", { willReadFrequently: true });
+      if (!clean || !baseCtx) return;
+      baseCtx.save();
+      baseCtx.globalAlpha = opacity;
+      baseCtx.fillStyle = color;
+      const fontPx = Math.max(20, Math.min(72, brushSize * 2 + 12));
+      baseCtx.font = `700 ${fontPx}px "Hind Siliguri", "Fredoka", sans-serif`;
+      baseCtx.textAlign = "center";
+      baseCtx.textBaseline = "middle";
+      baseCtx.fillText(clean, cx, cy, canvasDim - 24);
+      baseCtx.restore();
+      pushSnapshot();
+      emitLivePreview(true, false);
+    },
+    [brushSize, canvasDim, color, emitLivePreview, opacity, pushSnapshot],
+  );
 
   const handleReclaim = async () => {
     setErrorInfo(null);
@@ -723,7 +860,11 @@ export function DrawingStudio({
           </div>
         ) : null}
         <div
-          style={getWallSurfaceStyle(wallTheme)}
+          style={{ touchAction: "none", ...getWallSurfaceStyle(wallTheme) }}
+          onPointerDownCapture={handleStagePointerDownCapture}
+          onPointerMoveCapture={handleStagePointerMoveCapture}
+          onPointerUpCapture={handleStagePointerEndCapture}
+          onPointerCancelCapture={handleStagePointerEndCapture}
           className="relative flex w-full max-w-4xl flex-1 min-h-[290px] items-center justify-center overflow-hidden rounded-2xl shadow-[inset_0_0_24px_rgba(31,36,48,0.08)] ring-1 ring-[#1F2430]/15"
         >
           <div className="relative flex h-[min(88vw,56dvh,512px)] w-[min(88vw,56dvh,512px)] items-center justify-center">
@@ -741,18 +882,48 @@ export function DrawingStudio({
                     const dy = nt.y - y;
                     if (dx === 0 && dy === 0) return null;
                     if (Math.abs(dx) > 1 || Math.abs(dy) > 1) return null;
+                    const canSampleNeighbor = tool === "eyedropper" && nt.status === "filled" && !nt.isHidden;
                     return (
                       <div
                         key={nt.id}
-                        aria-hidden="true"
+                        aria-hidden={!canSampleNeighbor}
                         data-testid={`studio-neighbor-${nt.x}-${nt.y}`}
+                        onPointerDown={
+                          canSampleNeighbor
+                            ? (ev) => {
+                                ev.stopPropagation();
+                                const imgEl = ev.currentTarget.querySelector("img");
+                                const rect = ev.currentTarget.getBoundingClientRect();
+                                if (!imgEl || !imgEl.complete || rect.width <= 0 || rect.height <= 0) return;
+                                try {
+                                  const sample = document.createElement("canvas");
+                                  sample.width = 192;
+                                  sample.height = 192;
+                                  const sCtx = sample.getContext("2d");
+                                  if (!sCtx) return;
+                                  sCtx.drawImage(imgEl, 0, 0, 192, 192);
+                                  const sx = Math.max(0, Math.min(191, Math.floor(((ev.clientX - rect.left) / rect.width) * 192)));
+                                  const sy = Math.max(0, Math.min(191, Math.floor(((ev.clientY - rect.top) / rect.height) * 192)));
+                                  const px = sCtx.getImageData(sx, sy, 1, 1).data;
+                                  if (px[3] > 0) {
+                                    showPickedColor(rgbToHex(px[0], px[1], px[2]));
+                                  } else {
+                                    const themeHex = WALL_THEME_META.find((t) => t.id === wallTheme)?.bgHex ?? "#EFE5D8";
+                                    showPickedColor(themeHex);
+                                  }
+                                } catch {}
+                              }
+                            : undefined
+                        }
                         style={{
                           left: `${dx * 100}%`,
                           top: `${dy * 100}%`,
                           width: "100%",
                           height: "100%",
                         }}
-                        className="pointer-events-none absolute select-none overflow-hidden"
+                        className={`absolute select-none overflow-hidden ${
+                          canSampleNeighbor ? "pointer-events-auto z-[3] cursor-crosshair" : "pointer-events-none"
+                        }`}
                       >
                         {nt.status === "filled" && !nt.isHidden ? (
                           <img
@@ -797,8 +968,91 @@ export function DrawingStudio({
                 style={{ touchAction: "none" }}
                 className="absolute inset-0 z-[2] h-full w-full cursor-crosshair select-none"
               />
+
+              {floatingText ? (
+                <div
+                  data-testid="floating-text-overlay"
+                  onPointerDown={(ev) => {
+                    ev.stopPropagation();
+                    textDragRef.current = {
+                      pointerId: ev.pointerId,
+                      startX: ev.clientX,
+                      startY: ev.clientY,
+                      origX: floatingText.x,
+                      origY: floatingText.y,
+                    };
+                    try {
+                      ev.currentTarget.setPointerCapture(ev.pointerId);
+                    } catch {}
+                  }}
+                  onPointerMove={(ev) => {
+                    const drag = textDragRef.current;
+                    if (!drag || drag.pointerId !== ev.pointerId) return;
+                    const rect = previewCanvasRef.current?.getBoundingClientRect();
+                    const scaleX = rect && rect.width > 0 ? canvasDim / rect.width : 1;
+                    const scaleY = rect && rect.height > 0 ? canvasDim / rect.height : 1;
+                    const nx = Math.max(24, Math.min(canvasDim - 24, drag.origX + (ev.clientX - drag.startX) * scaleX));
+                    const ny = Math.max(24, Math.min(canvasDim - 24, drag.origY + (ev.clientY - drag.startY) * scaleY));
+                    setFloatingText((prev) => (prev ? { ...prev, x: nx, y: ny } : prev));
+                  }}
+                  onPointerUp={(ev) => {
+                    if (textDragRef.current?.pointerId === ev.pointerId) {
+                      textDragRef.current = null;
+                      try {
+                        if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
+                          ev.currentTarget.releasePointerCapture(ev.pointerId);
+                        }
+                      } catch {}
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    textDragRef.current = null;
+                  }}
+                  style={{
+                    left: `${(floatingText.x / canvasDim) * 100}%`,
+                    top: `${(floatingText.y / canvasDim) * 100}%`,
+                    transform: "translate(-50%, -50%)",
+                    color,
+                    opacity,
+                    fontSize: `${Math.max(14, Math.min(44, Math.round((brushSize * 2 + 12) * 0.65)))}px`,
+                    touchAction: "none",
+                  }}
+                  className="pointer-events-auto absolute z-10 cursor-move select-none whitespace-nowrap rounded-xl border-2 border-dashed border-[#0E9594] bg-[#FFFDF8]/50 px-2 py-0.5 font-bold shadow-sm"
+                >
+                  {floatingText.text}
+                </div>
+              ) : null}
             </div>
           </div>
+
+          {floatingText ? (
+            <div
+              data-testid="floating-text-controls"
+              className="absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 px-3 py-1.5 shadow-[3px_3px_0_#1F2430]"
+            >
+              <span className="hidden text-[11px] font-bold text-[#1F2430]/75 sm:inline">
+                টেনে জায়গা ঠিক করো
+              </span>
+              <button
+                type="button"
+                data-testid="floating-text-commit-btn"
+                onClick={() => {
+                  commitTextAt(floatingText.text, floatingText.x, floatingText.y);
+                  setFloatingText(null);
+                }}
+                className="wall-btn cursor-pointer bg-[#0E9594] px-3 py-1 text-xs font-bold text-white"
+              >
+                এখানে বসাও ✓
+              </button>
+              <button
+                type="button"
+                onClick={() => setFloatingText(null)}
+                className="cursor-pointer rounded-xl border border-[#1F2430] bg-[#FFF7E8] px-2.5 py-1 text-xs font-bold"
+              >
+                বাতিল
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {/* Bottom Tools & Palette Dock */}
@@ -953,9 +1207,21 @@ export function DrawingStudio({
             </div>
           ) : null}
 
-          {tool === "text" && !pendingTextCoord ? (
+          {tool === "text" && !pendingTextCoord && !floatingText ? (
             <p className="rounded-xl border border-[#1F2430]/15 bg-[#E6F7F5] px-3 py-1 text-xs font-semibold text-[#0E9594]">
               ✍️ যেখানে বাংলা বা ইংরেজি লিখতে চাও, ক্যানভাসের সেই জায়গায় ক্লিক/ট্যাপ করো!
+            </p>
+          ) : null}
+
+          {tool === "eyedropper" ? (
+            <p className="rounded-xl border border-[#1F2430]/15 bg-[#FFC53D]/25 px-3 py-1 text-xs font-semibold text-[#1F2430]">
+              💧 নিজের আঁকা বা পাশের দেয়ালের যেকোনো রঙের ওপর ক্লিক/ট্যাপ করলে ওই রঙটি সিলেক্ট হয়ে যাবে!
+            </p>
+          ) : null}
+
+          {pickedHint ? (
+            <p data-testid="eyedropper-hint" className="rounded-xl border border-[#0E9594]/35 bg-[#E6F7F5] px-3 py-1 text-xs font-bold text-[#0E9594]">
+              {pickedHint}
             </p>
           ) : null}
 
@@ -1006,21 +1272,7 @@ export function DrawingStudio({
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
-              const clean = textInput.trim();
-              const baseCtx = baseCanvasRef.current?.getContext("2d", { willReadFrequently: true });
-              if (clean && baseCtx) {
-                baseCtx.save();
-                baseCtx.globalAlpha = opacity;
-                baseCtx.fillStyle = color;
-                const fontPx = Math.max(20, Math.min(72, brushSize * 2 + 12));
-                baseCtx.font = `700 ${fontPx}px "Hind Siliguri", "Fredoka", sans-serif`;
-                baseCtx.textAlign = "center";
-                baseCtx.textBaseline = "middle";
-                baseCtx.fillText(clean, pendingTextCoord.x, pendingTextCoord.y, canvasDim - 24);
-                baseCtx.restore();
-                pushSnapshot();
-                emitLivePreview(true, false);
-              }
+              commitTextAt(textInput, pendingTextCoord.x, pendingTextCoord.y);
               setPendingTextCoord(null);
               setTextInput("");
             }}
@@ -1036,13 +1288,28 @@ export function DrawingStudio({
               placeholder="বাংলা বা ইংরেজিতে লিখো…"
               className="w-full rounded-xl border-2 border-[#1F2430] bg-[#FFF7E8] px-3 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#0E9594]"
             />
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setPendingTextCoord(null)}
                 className="wall-btn cursor-pointer bg-[#FFF7E8] px-3 py-1.5 text-xs font-bold"
               >
                 বাতিল
+              </button>
+              <button
+                type="button"
+                data-testid="text-drag-preview-btn"
+                disabled={!textInput.trim()}
+                onClick={() => {
+                  const clean = textInput.trim();
+                  if (!clean) return;
+                  setFloatingText({ text: clean, x: pendingTextCoord.x, y: pendingTextCoord.y });
+                  setPendingTextCoord(null);
+                  setTextInput("");
+                }}
+                className="wall-btn cursor-pointer bg-[#FFC53D] px-3 py-1.5 text-xs font-bold text-[#1F2430] disabled:opacity-50"
+              >
+                ড্র্যাগ করে বসাও
               </button>
               <button
                 type="submit"

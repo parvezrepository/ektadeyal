@@ -58,6 +58,57 @@ const VIEWPORT_DEBOUNCE_MS = 300;
 const AVATAR_HEARTBEAT_MS = 18_000;
 const AVATAR_MOVE_THROTTLE_MS = 250;
 const HTTP_PREVIEW_THROTTLE_MS = 900;
+const ONBOARDING_STORAGE_KEY = "ekta_deyal_onboarding_done";
+const SOUND_STORAGE_KEY = "ekta_deyal_sound_enabled";
+
+const ONBOARDING_STEPS: readonly { title: string; body: string }[] = [
+  {
+    title: "🎨 খালি জায়গায় আঁকো বা লেখো",
+    body: "যেকোনো খালি টাইলে ক্লিক করো অথবা নিচের \"দেয়ালে আঁকো\" চাপো — লগইন ছাড়াই আঁকা যাবে!",
+  },
+  {
+    title: "✏️ পেন্সিল নিয়ে হাঁটো ও চ্যাট করো",
+    body: "উপরের \"হাঁটো ও চ্যাট\" বাটনে ক্লিক করে পেন্সিল ক্যারেক্টার নামাও ও বন্ধুদের সাথে লাইভ কথা বলো!",
+  },
+  {
+    title: "❤️ রিঅ্যাকশন ও ইনভাইট করো",
+    body: "অন্যের ছবিতে ক্লিক করে ❤️/🔥/😂 দাও, পোস্টকার্ড সেভ করো এবং পাশের জায়গায় বন্ধুদের ডাকো!",
+  },
+];
+
+function playWallAudioTone(kind: "chat" | "wave" | "tile"): void {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const now = ctx.currentTime;
+    osc.type = "sine";
+    if (kind === "chat") {
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(760, now + 0.08);
+    } else if (kind === "wave") {
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.09);
+    } else {
+      osc.frequency.setValueAtTime(440, now);
+      osc.frequency.exponentialRampToValueAtTime(660, now + 0.12);
+    }
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.15);
+    osc.onended = () => {
+      void ctx.close().catch(() => undefined);
+    };
+  } catch {
+    // Ignore autoplay/WebAudio restrictions
+  }
+}
 
 function boundsKey(bounds: TilesQueryBounds): string {
   return `${bounds.minX},${bounds.maxX},${bounds.minY},${bounds.maxY}`;
@@ -990,6 +1041,8 @@ export function WallShell() {
   const [showAvatarControls, setShowAvatarControls] = useState(false);
   const [mobileSprint, setMobileSprint] = useState(false);
   const [showHallOfFame, setShowHallOfFame] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState<number | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(false);
   const [remoteAvatars, setRemoteAvatars] = useState<Record<string, AvatarState>>({});
   const [myAvatar, setMyAvatar] = useState<AvatarState | null>(null);
   const [avatarNameDraft, setAvatarNameDraft] = useState("");
@@ -1014,6 +1067,10 @@ export function WallShell() {
   showPencilRef.current = showPencil;
   const mobileSprintRef = useRef<boolean>(mobileSprint);
   mobileSprintRef.current = mobileSprint;
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
+  const seenChatAtRef = useRef<Map<string, number>>(new Map());
+  const seenWaveRef = useRef<Map<string, string>>(new Map());
 
   const wsRef = useRef<WebSocket | null>(null);
   const sendAvatarNetworkRef = useRef<(avatar: AvatarState, force?: boolean) => void>(() => {});
@@ -1073,6 +1130,37 @@ export function WallShell() {
     persistIdentity(created);
     return created;
   }, [persistIdentity]);
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "1") {
+        setOnboardingStep(0);
+      }
+      if (window.localStorage.getItem(SOUND_STORAGE_KEY) === "1") {
+        setSoundEnabled(true);
+      }
+    } catch {}
+  }, []);
+
+  const dismissOnboarding = useCallback(() => {
+    setOnboardingStep(null);
+    try {
+      window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "1");
+    } catch {}
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      soundEnabledRef.current = next;
+      try {
+        window.localStorage.setItem(SOUND_STORAGE_KEY, next ? "1" : "0");
+      } catch {}
+      if (next) playWallAudioTone("chat");
+      showToast(next ? "🔊 আড্ডা ও চ্যাট সাউন্ড চালু হয়েছে!" : "🔇 সাউন্ড মিউট করা হয়েছে।");
+      return next;
+    });
+  }, [showToast]);
 
   useEffect(() => {
     let hasCached = false;
@@ -1158,6 +1246,21 @@ export function WallShell() {
       } else if (ev.type === "avatar_state") {
         const myId = identityRef.current?.id ?? guestAvatarIdRef.current;
         if (ev.avatar.id && ev.avatar.id !== myId) {
+          if (ev.avatar.chat && typeof ev.avatar.chatAt === "number") {
+            if (seenChatAtRef.current.get(ev.avatar.id) !== ev.avatar.chatAt) {
+              seenChatAtRef.current.set(ev.avatar.id, ev.avatar.chatAt);
+              if (soundEnabledRef.current && Date.now() - ev.avatar.ts < 8000) {
+                playWallAudioTone("chat");
+              }
+            }
+          } else if (ev.avatar.wave) {
+            if (seenWaveRef.current.get(ev.avatar.id) !== ev.avatar.wave) {
+              seenWaveRef.current.set(ev.avatar.id, ev.avatar.wave);
+              if (soundEnabledRef.current) playWallAudioTone("wave");
+            }
+          } else {
+            seenWaveRef.current.delete(ev.avatar.id);
+          }
           setRemoteAvatars((prev) => ({
             ...prev,
             [ev.avatar.id]: normalizeRemoteAvatar(ev.avatar),
@@ -1198,6 +1301,9 @@ export function WallShell() {
       } else if (ev.type === "tile_filled") {
         tileCacheRef.current.upsertTile({ ...ev.tile, isNew: true });
         if (ev.stats) setStats(ev.stats);
+        if (soundEnabledRef.current && ev.tile.artistId !== identityRef.current?.id) {
+          playWallAudioTone("tile");
+        }
         setCacheRevision((r) => r + 1);
       } else if (ev.type === "tile_hidden") {
         tileCacheRef.current.markTileHidden(ev.x, ev.y);
@@ -1767,6 +1873,7 @@ export function WallShell() {
       const chatting: AvatarState = { ...cur, chat: clean, chatAt: now, ts: now };
       myAvatarRef.current = chatting;
       setMyAvatar(chatting);
+      if (soundEnabledRef.current) playWallAudioTone("chat");
       sendAvatarNetwork(chatting, true);
 
       if (avatarChatTimerRef.current !== null) window.clearTimeout(avatarChatTimerRef.current);
@@ -1824,6 +1931,7 @@ export function WallShell() {
       const waved: AvatarState = { ...cur, wave: emoji, ts: Date.now() };
       myAvatarRef.current = waved;
       setMyAvatar(waved);
+      if (soundEnabledRef.current) playWallAudioTone("wave");
       sendAvatarNetwork(waved, true);
       if (avatarWaveTimerRef.current !== null) window.clearTimeout(avatarWaveTimerRef.current);
       avatarWaveTimerRef.current = window.setTimeout(() => {
@@ -1964,6 +2072,7 @@ export function WallShell() {
             showToast(`আগের জায়গাটি ব্যস্ত থাকায় (${candidate.x}, ${candidate.y})-এ আঁকার জায়গা খোলা হয়েছে!`);
           }
           setStudioCoord(candidate);
+          dismissOnboarding();
           return;
         }
         const latestCur = identityRef.current;
@@ -1980,7 +2089,7 @@ export function WallShell() {
       }
       showToast("ব্যস্ততা বেশি — অন্য একটি খালি জায়গায় ক্লিক করো!");
     },
-    [claimCoord, findOpenCoordNear, persistIdentity, showToast, stats?.dailyLimit, todayDhaka],
+    [claimCoord, dismissOnboarding, findOpenCoordNear, persistIdentity, showToast, stats?.dailyLimit, todayDhaka],
   );
 
   const handleEmptyWallClick = useCallback(
@@ -2715,6 +2824,20 @@ export function WallShell() {
             >
               <span>🏆 সেরা</span>
             </button>
+
+            <button
+              type="button"
+              data-testid="toggle-sound-btn"
+              aria-pressed={soundEnabled}
+              aria-label={soundEnabled ? "সাউন্ড মিউট করো" : "চ্যাট সাউন্ড চালু করো"}
+              title={soundEnabled ? "চ্যাট ও আড্ডার সাউন্ড মিউট করো" : "চ্যাট ও আড্ডার সাউন্ড চালু করো"}
+              onClick={handleToggleSound}
+              className={`wall-btn inline-flex cursor-pointer items-center gap-1 px-2.5 py-2 text-xs font-bold ${
+                soundEnabled ? "bg-[#E6F7F5] text-[#0E9594]" : "bg-[#FFFDF8]/95 text-[#1F2430]/75 hover:bg-[#FFC53D]/35"
+              }`}
+            >
+              <span>{soundEnabled ? "🔊 সাউন্ড" : "🔇 মিউট"}</span>
+            </button>
           </div>
 
           <div className="pointer-events-auto flex flex-wrap items-center gap-2">
@@ -2775,6 +2898,66 @@ export function WallShell() {
             {toastMessage}
           </div>
         </div>
+      ) : null}
+
+      {onboardingStep !== null &&
+      !studioCoord &&
+      !selectedTile &&
+      !showRecoveryModal &&
+      !showRulesModal &&
+      !showHallOfFame &&
+      !postSubmitCard ? (
+        <aside
+          data-testid="first-visitor-guide"
+          aria-label="প্রথম ভিজিটর গাইড"
+          className="pointer-events-auto fixed right-3 top-20 z-30 w-[min(90vw,320px)] rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 p-3.5 shadow-[5px_5px_0_#1F2430] backdrop-blur-xs sm:right-5 sm:top-20"
+        >
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="rounded-full border border-[#1F2430]/25 bg-[#FFC53D]/60 px-2 py-0.5 text-[10px] font-bold text-[#1F2430]">
+              গাইড {toBanglaDigits(onboardingStep + 1)}/{toBanglaDigits(ONBOARDING_STEPS.length)}
+            </span>
+            <button
+              type="button"
+              data-testid="onboarding-skip-btn"
+              onClick={dismissOnboarding}
+              className="cursor-pointer text-[11px] font-bold text-[#1F2430]/65 underline hover:text-[#1F2430]"
+            >
+              বাদ দাও (Skip)
+            </button>
+          </div>
+          <p className="font-heading text-sm font-bold text-[#1F2430]">
+            {ONBOARDING_STEPS[onboardingStep]?.title}
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-[#1F2430]/80">
+            {ONBOARDING_STEPS[onboardingStep]?.body}
+          </p>
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <div className="flex gap-1">
+              {ONBOARDING_STEPS.map((s, idx) => (
+                <span
+                  key={s.title}
+                  className={`h-1.5 rounded-full transition-all ${
+                    idx === onboardingStep ? "w-5 bg-[#FF6B4A]" : "w-1.5 bg-[#1F2430]/20"
+                  }`}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              data-testid="onboarding-next-btn"
+              onClick={() => {
+                if (onboardingStep + 1 >= ONBOARDING_STEPS.length) {
+                  dismissOnboarding();
+                } else {
+                  setOnboardingStep(onboardingStep + 1);
+                }
+              }}
+              className="wall-btn cursor-pointer bg-[#0E9594] px-3 py-1 text-xs font-bold text-white"
+            >
+              {onboardingStep + 1 >= ONBOARDING_STEPS.length ? "বুঝেছি!" : "পরবর্তী →"}
+            </button>
+          </div>
+        </aside>
       ) : null}
 
       <TileDetailSheet
