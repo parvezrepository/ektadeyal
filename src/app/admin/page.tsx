@@ -15,7 +15,7 @@ export default function AdminPage() {
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [actionStatus, setActionStatus] = useState<string | null>(null);
+  const [actionStatus, setActionStatus] = useState<{ text: string; isError?: boolean } | null>(null);
   const [tab, setTab] = useState<AdminTab>("reported");
   const [query, setQuery] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -84,42 +84,59 @@ export default function AdminPage() {
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok) {
-        setActionStatus(data.error ?? "অ্যাকশন সম্পন্ন করা যায়নি।");
+        setConfirmDeleteId(null);
+        setActionStatus({ text: data.error ?? "অ্যাকশন সম্পন্ন করা যায়নি।", isError: true });
         return;
       }
       setConfirmDeleteId(null);
       setConfirmClearWall(false);
-      setActionStatus(
-        action === "clear_wall"
-          ? "পুরো দেয়াল পরিষ্কার ও রিসেট হয়েছে — এখন সবাই নতুন ফাঁকা দেয়াল থেকে আঁকতে পারবে!"
-          : action === "reset_all_limits"
-          ? "সবার ডেইলি লিমিট রিসেট হয়েছে — এখনই সবাই আবার আঁকতে পারবে!"
-          : action === "set_theme"
-            ? "দেয়ালের থিম সফলভাবে পরিবর্তন করা হয়েছে!"
-            : action === "set_limit"
-              ? `সবার দৈনিক আঁকার লিমিট এখন ${params.daily_limit ?? ""}টি সেট করা হয়েছে!`
-              : action === "set_prompt"
-              ? params.prompt
-                ? "আজকের চ্যালেঞ্জ প্রম্পট দেয়ালে লাইভ সেট হয়েছে!"
-                : "আজকের চ্যালেঞ্জ প্রম্পট মুছে ফেলা হয়েছে।"
-              : "আপডেট সম্পন্ন হয়েছে এবং লাইভ দেয়ালে পাঠানো হয়েছে।",
-      );
+      setActionStatus({
+        text:
+          action === "clear_wall"
+            ? "পুরো দেয়াল পরিষ্কার ও রিসেট হয়েছে — এখন সবাই নতুন ফাঁকা দেয়াল থেকে আঁকতে পারবে!"
+            : action === "reset_all_limits"
+            ? "সবার ডেইলি লিমিট রিসেট হয়েছে — এখনই সবাই আবার আঁকতে পারবে!"
+            : action === "set_theme"
+              ? "দেয়ালের থিম সফলভাবে পরিবর্তন করা হয়েছে!"
+              : action === "set_limit"
+                ? `সবার দৈনিক আঁকার লিমিট এখন ${params.daily_limit ?? ""}টি সেট করা হয়েছে!`
+                : action === "set_prompt"
+                ? params.prompt
+                  ? "আজকের চ্যালেঞ্জ প্রম্পট দেয়ালে লাইভ সেট হয়েছে!"
+                  : "আজকের চ্যালেঞ্জ প্রম্পট মুছে ফেলা হয়েছে।"
+                : "আপডেট সম্পন্ন হয়েছে এবং লাইভ দেয়ালে পাঠানো হয়েছে।",
+      });
       await loadOverview(secret);
     } catch {
-      setActionStatus("নেটওয়ার্ক সমস্যা।");
+      setConfirmDeleteId(null);
+      setActionStatus({ text: "নেটওয়ার্ক সমস্যা।", isError: true });
     }
   };
 
   const filteredDrawings = useMemo(() => {
     if (!overview) return [];
     const q = query.trim().toLowerCase();
+    const coordQuery = q.replace(/[()\s]/g, "");
     return overview.drawings.filter((d) => {
       if (tab === "reported" && d.reportCount === 0) return false;
       if (tab === "hidden" && !d.isHidden) return false;
       if (!q) return true;
-      return d.artistName.toLowerCase().includes(q) || `${d.x},${d.y}`.includes(q) || d.id.toLowerCase().includes(q);
+      return (
+        d.artistName.toLowerCase().includes(q) ||
+        (coordQuery.length > 0 && `${d.x},${d.y}`.includes(coordQuery)) ||
+        d.id.toLowerCase().includes(q)
+      );
     });
   }, [overview, tab, query]);
+
+  const reportedCount = useMemo(
+    () => (overview ? overview.drawings.filter((d) => d.reportCount > 0).length : 0),
+    [overview],
+  );
+  const hiddenCount = useMemo(
+    () => (overview ? overview.drawings.filter((d) => d.isHidden).length : 0),
+    [overview],
+  );
 
   if (!overview) {
     return (
@@ -440,8 +457,15 @@ export default function AdminPage() {
         </section>
 
         {actionStatus ? (
-          <p role="status" className="wall-card bg-[#E6F7F5] px-4 py-2 text-xs font-bold text-[#0E9594]">
-            {actionStatus}
+          <p
+            role={actionStatus.isError ? "alert" : "status"}
+            className={`wall-card fixed bottom-4 right-4 z-50 max-w-sm px-4 py-2.5 text-xs font-bold shadow-lg ${
+              actionStatus.isError
+                ? "bg-[#FEE2E2] text-[#991B1B]"
+                : "bg-[#E6F7F5] text-[#0E9594]"
+            }`}
+          >
+            {actionStatus.text}
           </p>
         ) : null}
 
@@ -449,9 +473,9 @@ export default function AdminPage() {
           <div className="flex flex-wrap gap-2">
             {(
               [
-                { id: "reported", label: "রিপোর্ট কিউ" },
-                { id: "all", label: "সব ছবি" },
-                { id: "hidden", label: "লুকানো ছবি" },
+                { id: "reported", label: `রিপোর্ট কিউ (${reportedCount})` },
+                { id: "all", label: `সব ছবি (${overview.drawings.length})` },
+                { id: "hidden", label: `লুকানো ছবি (${hiddenCount})` },
                 { id: "locks", label: `সক্রিয় লক (${overview.activeLocks.length})` },
               ] as const
             ).map((t) => (
@@ -563,13 +587,22 @@ export default function AdminPage() {
                     ) : null}
 
                     {confirmDeleteId === d.id ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleModerate("delete", { drawing_id: d.id })}
-                        className="cursor-pointer rounded-lg border border-[#1F2430] bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white"
-                      >
-                        নিশ্চিত মুছো
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleModerate("delete", { drawing_id: d.id })}
+                          className="cursor-pointer rounded-lg border border-[#1F2430] bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white"
+                        >
+                          নিশ্চিত মুছো
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="cursor-pointer rounded-lg border border-[#1F2430] bg-white px-2 py-1 text-xs font-bold"
+                        >
+                          বাতিল
+                        </button>
+                      </div>
                     ) : (
                       <button
                         type="button"

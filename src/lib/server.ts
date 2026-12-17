@@ -990,9 +990,9 @@ export class D1WallStore implements WallStore {
       this.db
         .prepare(
           `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.is_hidden, d.created_at,
-                  a.display_name AS artist_name
-           FROM drawings d JOIN artists a ON a.id = d.artist_id
-           ORDER BY d.created_at DESC LIMIT 200`,
+                  COALESCE(a.display_name, 'অজানা শিল্পী') AS artist_name
+           FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id
+           ORDER BY d.created_at DESC LIMIT 500`,
         )
         .all<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string; is_hidden: number; created_at: string; artist_name: string }>(),
       this.db.prepare("SELECT id, drawing_id, reporter_id, reason, created_at FROM reports ORDER BY created_at DESC LIMIT 500").all<{ id: string; drawing_id: string; reporter_id: string; reason: string; created_at: string }>(),
@@ -1197,6 +1197,7 @@ export class D1WallStore implements WallStore {
 
     await this.db.batch([
       this.db.prepare("DELETE FROM reports WHERE drawing_id = ?").bind(row.id),
+      this.db.prepare("DELETE FROM reactions WHERE drawing_id = ?").bind(row.id),
       this.db.prepare("DELETE FROM drawings WHERE id = ?").bind(row.id),
       this.db.prepare("DELETE FROM tiles WHERE x = ? AND y = ?").bind(row.tile_x, row.tile_y),
     ]);
@@ -1781,6 +1782,7 @@ export class MemoryWallStore implements WallStore {
     }
 
     this.reports.delete(params.drawingId);
+    this.reactions.delete(params.drawingId);
     this.drawingsById.delete(params.drawingId);
     this.tiles.delete(keyOf(coord.x, coord.y));
     this.images.delete(`${coord.x}_${coord.y}.png`);
