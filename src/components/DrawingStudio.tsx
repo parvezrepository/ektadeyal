@@ -207,7 +207,21 @@ export function DrawingStudio({
   const executeSubmit = useCallback(async () => {
     if (isSubmittingRef.current) return;
     const canvas = baseCanvasRef.current;
-    if (!canvas) return;
+    const baseCtx = canvas?.getContext("2d", { willReadFrequently: true });
+    if (!canvas || !baseCtx) return;
+
+    const pixels = baseCtx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let hasInk = false;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i] > 0) {
+        hasInk = true;
+        break;
+      }
+    }
+    if (!hasInk) {
+      setErrorInfo({ message: "দেয়ালে বসানোর আগে অন্তত কিছু একটা আঁকো বা লেখো!" });
+      return;
+    }
 
     isSubmittingRef.current = true;
     setSubmitting(true);
@@ -254,6 +268,10 @@ export function DrawingStudio({
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
         return;
       }
+      if (pendingTextCoord) {
+        if (event.key === "Escape") setPendingTextCoord(null);
+        return;
+      }
       if (showClearConfirm) {
         if (event.key === "Escape") setShowClearConfirm(false);
         return;
@@ -294,7 +312,7 @@ export function DrawingStudio({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleRedo, handleUndo, showCancelConfirm, showClearConfirm]);
+  }, [handleRedo, handleUndo, pendingTextCoord, showCancelConfirm, showClearConfirm]);
 
   const toCanvasCoords = (event: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } => {
     const canvas = previewCanvasRef.current ?? baseCanvasRef.current;

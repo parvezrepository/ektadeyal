@@ -24,6 +24,37 @@ const REACTION_ITEMS: readonly { id: ReactionEmoji; icon: string; label: string 
   { id: "haha", icon: "😂", label: "মজার" },
 ];
 
+const MY_REACTIONS_STORAGE_KEY = "ekta_deyal_my_reactions";
+const MY_REPORTS_STORAGE_KEY = "ekta_deyal_my_reports";
+
+function readStoredMap(key: string): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(key);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, string>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredEntry(key: string, id: string, value: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    const map = readStoredMap(key);
+    if (value === null) {
+      delete map[id];
+    } else {
+      map[id] = value;
+      const keys = Object.keys(map);
+      if (keys.length > 300) delete map[keys[0]];
+    }
+    window.localStorage.setItem(key, JSON.stringify(map));
+  } catch {}
+}
+
 export async function downloadTilePostcard(tile: FilledTile, wallTheme: WallTheme): Promise<void> {
   const themeBg = WALL_THEME_META.find((t) => t.id === wallTheme)?.bgHex ?? "#F2EAE0";
   const canvas = document.createElement("canvas");
@@ -150,15 +181,25 @@ export function TileDetailSheet({
     }
   }, []);
 
+  const activeTileKey = tile?.id ?? null;
+  const activeDrawingId = tile?.drawingId ?? null;
+
   useEffect(() => {
     clearCopyTimer();
     setCopied(false);
     setShowReportForm(false);
     setReason(REPORT_REASONS[0]);
-    setReportStatus(null);
-    setMyReaction(null);
+    if (activeDrawingId) {
+      const savedReaction = readStoredMap(MY_REACTIONS_STORAGE_KEY)[activeDrawingId];
+      setMyReaction(savedReaction === "love" || savedReaction === "fire" || savedReaction === "haha" ? savedReaction : null);
+      const savedReport = readStoredMap(MY_REPORTS_STORAGE_KEY)[activeDrawingId];
+      setReportStatus(savedReport ? { ok: true, message: "রিপোর্ট গ্রহণ করা হয়েছে" } : null);
+    } else {
+      setMyReaction(null);
+      setReportStatus(null);
+    }
     return () => clearCopyTimer();
-  }, [tile?.id, clearCopyTimer]);
+  }, [activeTileKey, activeDrawingId, clearCopyTimer]);
 
   useEffect(() => {
     if (!tile) return;
@@ -197,6 +238,7 @@ export function TileDetailSheet({
     try {
       const res = await onReportSubmit(tile.drawingId, reason);
       if (res.ok) {
+        writeStoredEntry(MY_REPORTS_STORAGE_KEY, tile.drawingId, "1");
         setReportStatus({ ok: true, message: "রিপোর্ট গ্রহণ করা হয়েছে" });
         setShowReportForm(false);
       } else {
@@ -297,7 +339,11 @@ export function TileDetailSheet({
                       setReacting(true);
                       try {
                         const res = await onReact(tile.drawingId, item.id);
-                        if (res.ok) setMyReaction(res.mine ?? null);
+                        if (res.ok) {
+                          const nextMine = res.mine ?? null;
+                          setMyReaction(nextMine);
+                          writeStoredEntry(MY_REACTIONS_STORAGE_KEY, tile.drawingId, nextMine);
+                        }
                       } finally {
                         setReacting(false);
                       }

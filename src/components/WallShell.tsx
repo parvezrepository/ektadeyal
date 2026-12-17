@@ -1365,9 +1365,17 @@ export function WallShell() {
     };
   }, [wsAvailable, applyRealtimeEvent]);
 
-  // Adaptive polling fallback: 4s when someone is live-drawing nearby, 15s when idle (paused while tab hidden)
+  // Adaptive polling fallback + periodic pruning of expired locks while WS polling is paused
   useEffect(() => {
-    if (wsConnected) return;
+    if (wsConnected) {
+      if (!hasVisibleLocked) return;
+      const id = window.setInterval(() => {
+        if (!document.hidden && tileCacheRef.current.pruneExpiredLocks()) {
+          setCacheRevision((r) => r + 1);
+        }
+      }, 5000);
+      return () => window.clearInterval(id);
+    }
     const delay = hasVisibleLocked ? POLL_ACTIVE_LOCK_MS : POLL_IDLE_MS;
     const pollNow = () => {
       if (document.hidden) return;
@@ -1794,6 +1802,9 @@ export function WallShell() {
       }
       if (identityRef.current) {
         persistIdentity({ ...identityRef.current, displayName: clean });
+        if (tileCacheRef.current.updateArtistName(identityRef.current.id, clean) > 0) {
+          setCacheRevision((r) => r + 1);
+        }
         fetch("/api/artists/name", {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Artist-Token": identityRef.current.token },
@@ -2039,6 +2050,22 @@ export function WallShell() {
     setCacheRevision((r) => r + 1);
   }, [studioCoord]);
 
+  useEffect(() => {
+    if (!studioCoord || typeof window === "undefined") return;
+    const handlePageHide = () => {
+      const token = identityRef.current?.token;
+      if (!token) return;
+      void fetch("/api/tiles/cancel", {
+        method: "POST",
+        keepalive: true,
+        headers: { "Content-Type": "application/json", "X-Artist-Token": token },
+        body: JSON.stringify({ x: studioCoord.x, y: studioCoord.y }),
+      }).catch(() => undefined);
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    return () => window.removeEventListener("pagehide", handlePageHide);
+  }, [studioCoord]);
+
   const handleStudioSubmit = useCallback(
     async (pngDataUrl: string, title?: string): Promise<{ ok: boolean; error?: string; code?: string }> => {
       if (!studioCoord) return { ok: false, error: "কোনো টাইল সিলেক্ট করা নেই।" };
@@ -2108,6 +2135,9 @@ export function WallShell() {
       }
       if (data.displayName) {
         persistIdentity({ ...artist, displayName: data.displayName });
+        if (tileCacheRef.current.updateArtistName(artist.id, data.displayName) > 0) {
+          setCacheRevision((r) => r + 1);
+        }
         setNameInput("");
         showToast(`দারুণ! তোমার নতুন নাম: ${data.displayName}`);
       }
@@ -3079,7 +3109,7 @@ export function WallShell() {
 
             {hallOfFame.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[#1F2430]/35 bg-[#FFF7E8] p-6 text-center text-xs font-semibold text-[#1F2430]/75">
-                এখনো কোনো ছবিতে রিয়্যাকশন পড়েনি — দেয়ালে ক্লিক করে ❤️ 🔥 😂 👏 দাও, এখানে সেরাদের দেখা যাবে!
+                এখনো কোনো ছবিতে রিয়্যাকশন পড়েনি — দেয়ালে ক্লিক করে ❤️ 🔥 😂 দাও, এখানে সেরাদের দেখা যাবে!
               </div>
             ) : (
               <ul className="space-y-2.5">

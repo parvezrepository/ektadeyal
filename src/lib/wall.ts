@@ -985,14 +985,53 @@ export class TileCache {
     }
   }
 
+  private isExpiredLock(tile: Tile, nowMs: number): boolean {
+    if (tile.status !== "locked" || !tile.lockExpiresAt) return false;
+    const exp = Date.parse(tile.lockExpiresAt);
+    return Number.isFinite(exp) && exp <= nowMs;
+  }
+
+  pruneExpiredLocks(nowMs: number = Date.now()): boolean {
+    let changed = false;
+    for (const [key, tile] of this.tiles.entries()) {
+      if (this.isExpiredLock(tile, nowMs)) {
+        this.tiles.delete(key);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  updateArtistName(artistId: string, displayName: string): number {
+    let updated = 0;
+    for (const [key, tile] of this.tiles.entries()) {
+      if (tile.status === "filled" && tile.artistId === artistId && tile.artistName !== displayName) {
+        this.tiles.set(key, { ...tile, artistName: displayName });
+        updated++;
+      }
+    }
+    return updated;
+  }
+
   getTile(x: number, y: number): Tile | undefined {
-    return this.tiles.get(`${x},${y}`);
+    const key = `${x},${y}`;
+    const tile = this.tiles.get(key);
+    if (tile && this.isExpiredLock(tile, Date.now())) {
+      this.tiles.delete(key);
+      return undefined;
+    }
+    return tile;
   }
 
   getTilesInBounds(bounds: TilesQueryBounds): Tile[] {
     if (bounds.minX > bounds.maxX || bounds.minY > bounds.maxY) return [];
+    const nowMs = Date.now();
     const result: Tile[] = [];
-    for (const tile of this.tiles.values()) {
+    for (const [key, tile] of this.tiles.entries()) {
+      if (this.isExpiredLock(tile, nowMs)) {
+        this.tiles.delete(key);
+        continue;
+      }
       if (tile.x >= bounds.minX && tile.x <= bounds.maxX && tile.y >= bounds.minY && tile.y <= bounds.maxY) {
         result.push(tile);
       }

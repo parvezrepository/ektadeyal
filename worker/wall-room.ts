@@ -11,6 +11,7 @@ interface WorkerEnv {
 const BATCH_FLUSH_MS = 60;
 const MAX_PREVIEW_BYTES = 120_000;
 const AVATAR_STALE_MS = 25_000;
+const PREVIEW_STALE_MS = 310_000;
 const CHAT_TTL_MS = 10_000;
 const CHAT_COOLDOWN_MS = 4_000;
 const MAX_CHAT_LENGTH = 60;
@@ -93,6 +94,7 @@ export class WallRoom extends DurableObject<WorkerEnv> {
   private pendingEvents: WallEventRecord[] = [];
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private activeAvatars = new Map<string, AvatarRecord>();
+  private activePreviews = new Map<string, { x: number; y: number; image: string; ts: number }>();
   private socketAvatarIds = new WeakMap<WebSocket, string>();
 
   constructor(ctx: never, env: WorkerEnv) {
@@ -154,7 +156,38 @@ export class WallRoom extends DurableObject<WorkerEnv> {
       .slice(0, 120);
   }
 
+  private collectFreshPreviews(): Array<{ type: "tile_preview"; x: number; y: number; image: string }> {
+    const now = Date.now();
+    const out: Array<{ type: "tile_preview"; x: number; y: number; image: string }> = [];
+    for (const [key, item] of this.activePreviews.entries()) {
+      if (now - item.ts > PREVIEW_STALE_MS) {
+        this.activePreviews.delete(key);
+      } else {
+        out.push({ type: "tile_preview", x: item.x, y: item.y, image: item.image });
+      }
+    }
+    return out;
+  }
+
+  private trackEventState(event: WallEventRecord): void {
+    const ev = event as WallEventRecord & { tile?: { x?: number; y?: number } };
+    if (ev.type === "tile_preview" && Number.isInteger(ev.x) && Number.isInteger(ev.y) && typeof ev.image === "string") {
+      this.activePreviews.set(`${ev.x},${ev.y}`, { x: ev.x!, y: ev.y!, image: ev.image, ts: Date.now() });
+      if (this.activePreviews.size > 40) {
+        const oldestKey = this.activePreviews.keys().next().value;
+        if (oldestKey) this.activePreviews.delete(oldestKey);
+      }
+    } else if ((ev.type === "tile_unlocked" || ev.type === "tile_hidden") && Number.isInteger(ev.x) && Number.isInteger(ev.y)) {
+      this.activePreviews.delete(`${ev.x},${ev.y}`);
+    } else if (ev.type === "tile_filled" && Number.isInteger(ev.tile?.x) && Number.isInteger(ev.tile?.y)) {
+      this.activePreviews.delete(`${ev.tile!.x},${ev.tile!.y}`);
+    } else if (ev.type === "wall_cleared") {
+      this.activePreviews.clear();
+    }
+  }
+
   private queueEvent(event: WallEventRecord): void {
+    this.trackEventState(event);
     // Deduplicate pending live previews for the same tile and avatar_state by avatar id
     if (event.type === "tile_preview" && typeof event.x === "number" && typeof event.y === "number") {
       const idx = this.pendingEvents.findIndex(
@@ -229,6 +262,10 @@ export class WallRoom extends DurableObject<WorkerEnv> {
             avatars: this.collectFreshAvatars(),
           }),
         );
+        const previews = this.collectFreshPreviews();
+        if (previews.length > 0) {
+          server.send(JSON.stringify({ type: "batch", events: previews }));
+        }
       } catch {
         // Ignore transient initial send error
       }

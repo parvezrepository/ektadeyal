@@ -938,8 +938,9 @@ export class D1WallStore implements WallStore {
     const [{ results }, theme] = await Promise.all([
       this.db
         .prepare(
-          `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.created_at, a.display_name
-           FROM drawings d JOIN artists a ON a.id = d.artist_id
+          `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.created_at,
+                  COALESCE(a.display_name, 'অজানা শিল্পী') AS display_name
+           FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id
            WHERE d.is_hidden = 0 ORDER BY d.created_at ASC, d.tile_x ASC, d.tile_y ASC`,
         )
         .all<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string; created_at: string; display_name: string }>(),
@@ -1157,8 +1158,9 @@ export class D1WallStore implements WallStore {
 
     const row = await this.db
       .prepare(
-        `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.created_at, a.display_name
-         FROM drawings d JOIN artists a ON a.id = d.artist_id WHERE d.id = ?`,
+        `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.created_at,
+                COALESCE(a.display_name, 'অজানা শিল্পী') AS display_name
+         FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id WHERE d.id = ?`,
       )
       .bind(params.drawingId)
       .first<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string; created_at: string; display_name: string }>();
