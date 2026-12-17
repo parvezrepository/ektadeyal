@@ -9,7 +9,7 @@ interface WorkerEnv {
 }
 
 const BATCH_FLUSH_MS = 60;
-const MAX_PREVIEW_BYTES = 48_000;
+const MAX_PREVIEW_BYTES = 120_000;
 const AVATAR_STALE_MS = 25_000;
 const CHAT_TTL_MS = 10_000;
 const CHAT_COOLDOWN_MS = 4_000;

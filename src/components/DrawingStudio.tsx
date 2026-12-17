@@ -159,7 +159,8 @@ export function DrawingStudio({
     if (includeActiveStroke && previewCanvasRef.current) {
       tCtx.drawImage(previewCanvasRef.current, 0, 0, 192, 192);
     }
-    fn(thumb.toDataURL("image/png"));
+    const webpUrl = thumb.toDataURL("image/webp", 0.72);
+    fn(webpUrl.startsWith("data:image/webp") ? webpUrl : thumb.toDataURL("image/png"));
   }, []);
 
   const handleUndo = useCallback(() => {
