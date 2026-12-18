@@ -23,6 +23,9 @@ interface DrawingStudioProps {
   neighborTiles?: Tile[];
   wallTheme?: WallTheme;
   dailyPrompt?: string | null;
+  initialImageUrl?: string;
+  initialTitle?: string;
+  isEditing?: boolean;
   onLivePreview?: (dataUrl: string) => void;
   onSubmitDrawing: (pngDataUrl: string, title?: string) => Promise<{ ok: boolean; error?: string; code?: string }>;
   onCancel: () => Promise<void> | void;
@@ -60,6 +63,9 @@ export function DrawingStudio({
   neighborTiles = [],
   wallTheme = DEFAULT_WALL_THEME,
   dailyPrompt,
+  initialImageUrl,
+  initialTitle = "",
+  isEditing = false,
   onLivePreview,
   onSubmitDrawing,
   onCancel,
@@ -89,7 +95,8 @@ export function DrawingStudio({
   const [errorInfo, setErrorInfo] = useState<{ message: string; expired?: boolean } | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState<boolean>(false);
-  const [caption, setCaption] = useState<string>("");
+  const [caption, setCaption] = useState<string>(initialTitle);
+  const [loadingInitial, setLoadingInitial] = useState<boolean>(Boolean(initialImageUrl));
   const [activeStamp, setActiveStamp] = useState<string>(FUN_STAMPS[0]);
   const [pendingTextCoord, setPendingTextCoord] = useState<{ x: number; y: number } | null>(null);
   const [textInput, setTextInput] = useState<string>("");
@@ -154,7 +161,7 @@ export function DrawingStudio({
     syncHistoryMeta();
   }, [canvasDim, syncHistoryMeta]);
 
-  // Initialize transparent 512x512 (or 1024x1024 for 2x2 big space) canvas over wall surface
+  // Initialize transparent 512x512 canvas (or load existing saved drawing when editing)
   useEffect(() => {
     const base = baseCanvasRef.current;
     const ctx = base?.getContext("2d", { willReadFrequently: true });
@@ -171,7 +178,35 @@ export function DrawingStudio({
     historyRef.current = [initialSnap];
     historyIndexRef.current = 0;
     syncHistoryMeta();
-  }, [canvasDim, syncHistoryMeta]);
+
+    if (!initialImageUrl) {
+      setLoadingInitial(false);
+      return;
+    }
+
+    let active = true;
+    setLoadingInitial(true);
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (!active) return;
+      ctx.clearRect(0, 0, canvasDim, canvasDim);
+      ctx.drawImage(img, 0, 0, canvasDim, canvasDim);
+      const loadedSnap = ctx.getImageData(0, 0, canvasDim, canvasDim);
+      historyRef.current = [loadedSnap];
+      historyIndexRef.current = 0;
+      syncHistoryMeta();
+      setLoadingInitial(false);
+    };
+    img.onerror = () => {
+      if (active) setLoadingInitial(false);
+    };
+    img.src = initialImageUrl;
+
+    return () => {
+      active = false;
+    };
+  }, [canvasDim, initialImageUrl, syncHistoryMeta]);
 
   const emitLivePreview = useCallback((force: boolean, includeActiveStroke: boolean) => {
     const fn = onLivePreviewRef.current;
@@ -224,12 +259,12 @@ export function DrawingStudio({
 
   const handleRequestCancel = useCallback(() => {
     if (submitting) return;
-    if (historyIndexRef.current > 0 || caption.trim().length > 0) {
+    if (historyIndexRef.current > 0 || caption.trim() !== initialTitle.trim()) {
       setShowCancelConfirm(true);
       return;
     }
     void onCancel();
-  }, [caption, onCancel, submitting]);
+  }, [caption, initialTitle, onCancel, submitting]);
 
   const handleConfirmClear = useCallback(() => {
     const canvas = baseCanvasRef.current;
@@ -288,15 +323,16 @@ export function DrawingStudio({
     }
   }, [caption, onReclaimLock, onSubmitDrawing]);
 
-  // Keep tile lock alive silently every 4 minutes while user draws without time pressure
+  // Keep tile lock alive silently every 4 minutes while drawing a new tile
   useEffect(() => {
+    if (isEditing) return;
     const id = window.setInterval(() => {
       if (!document.hidden) {
         void onReclaimLock().catch(() => undefined);
       }
     }, 240_000);
     return () => window.clearInterval(id);
-  }, [onReclaimLock]);
+  }, [isEditing, onReclaimLock]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -736,10 +772,10 @@ export function DrawingStudio({
       <header className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#1F2430] bg-[#FFFDF8] px-2.5 py-1.5 pt-[max(0.375rem,env(safe-area-inset-top))] sm:px-5 sm:py-2">
         <div className="flex items-center gap-2.5">
           <span className="rounded-xl border-2 border-[#1F2430] bg-[#FFC53D] px-2.5 py-1 font-mono text-xs font-bold shadow-[2px_2px_0_#1F2430]">
-            টাইল ({x}, {y})
+            {isEditing ? `এডিট — টাইল (${x}, ${y})` : `টাইল (${x}, ${y})`}
           </span>
           <span className="hidden rounded-full border border-[#1F2430]/25 bg-[#FFF7E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#1F2430]/75 sm:inline-block">
-            ✨ সময়সীমা নেই — আরামে আঁকো বা লেখো
+            {isEditing ? "✏️ আগের ছবির ওপর সংশোধন করে সেভ করো" : "✨ সময়সীমা নেই — আরামে আঁকো বা লেখো"}
           </span>
         </div>
 
@@ -755,10 +791,16 @@ export function DrawingStudio({
           <button
             type="button"
             onClick={() => void executeSubmit()}
-            disabled={submitting}
+            disabled={submitting || loadingInitial}
             className="wall-btn cursor-pointer bg-[#FF6B4A] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#f25d3b] disabled:opacity-60 sm:text-sm"
           >
-            {submitting ? "বসানো হচ্ছে…" : "দেয়ালে বসাও"}
+            {submitting
+              ? isEditing
+                ? "সেভ হচ্ছে…"
+                : "বসানো হচ্ছে…"
+              : isEditing
+                ? "আপডেট সেভ করো"
+                : "দেয়ালে বসাও"}
           </button>
         </div>
       </header>
