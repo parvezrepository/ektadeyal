@@ -64,6 +64,17 @@ export interface ReactionCounts {
   haha: number;
 }
 
+export const MAX_COMMENT_LENGTH = 180;
+
+export interface DrawingComment {
+  id: string;
+  drawingId: string;
+  artistId: string;
+  artistName: string;
+  body: string;
+  createdAt: string;
+}
+
 export interface FilledTile extends BaseTile {
   status: "filled";
   drawingId: string;
@@ -74,6 +85,7 @@ export interface FilledTile extends BaseTile {
   createdAt: string;
   title?: string;
   reactions?: ReactionCounts;
+  commentCount?: number;
   isNew?: boolean;
 }
 
@@ -374,6 +386,9 @@ export type WallRealtimeEvent =
   | { type: "tile_filled"; tile: FilledTile; stats?: WallStats }
   | { type: "tile_hidden"; x: number; y: number; drawingId: string }
   | { type: "tile_reacted"; x: number; y: number; drawingId: string; reactions: ReactionCounts; stats?: WallStats }
+  | { type: "tile_commented"; x: number; y: number; drawingId: string; comment: DrawingComment; commentCount: number }
+  | { type: "comment_updated"; drawingId: string; comment: DrawingComment }
+  | { type: "comment_deleted"; x?: number; y?: number; drawingId: string; commentId: string; commentCount: number }
   | { type: "daily_reset" }
   | { type: "wall_cleared" }
   | { type: "theme_changed"; theme: WallTheme }
@@ -780,13 +795,15 @@ function normZero(n: number): number {
   return n === 0 ? 0 : n;
 }
 
+const DHAKA_DATE_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Dhaka",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 export function getDhakaDateString(date: Date = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Dhaka",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
+  return DHAKA_DATE_FORMATTER.format(date);
 }
 
 export function clampZoom(zoom: number): number {
@@ -982,6 +999,14 @@ export class TileCache {
     const existing = this.tiles.get(key);
     if (existing?.status === "filled") {
       this.tiles.set(key, { ...existing, reactions });
+    }
+  }
+
+  updateTileCommentCount(x: number, y: number, commentCount: number): void {
+    const key = `${x},${y}`;
+    const existing = this.tiles.get(key);
+    if (existing?.status === "filled") {
+      this.tiles.set(key, { ...existing, commentCount });
     }
   }
 

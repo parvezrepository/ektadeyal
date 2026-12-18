@@ -3,18 +3,31 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_WALL_THEME,
+  MAX_COMMENT_LENGTH,
   WALL_THEME_META,
   toBanglaDigits,
+  type DrawingComment,
   type FilledTile,
   type ReactionEmoji,
   type WallTheme,
 } from "@/lib/wall";
 
+export type LiveCommentPatch =
+  | { seq: number; type: "tile_commented"; drawingId: string; comment: DrawingComment }
+  | { seq: number; type: "comment_updated"; drawingId: string; comment: DrawingComment }
+  | { seq: number; type: "comment_deleted"; drawingId: string; commentId: string };
+
 interface TileDetailSheetProps {
   tile: FilledTile | null;
   wallTheme?: WallTheme;
+  myArtistId?: string | null;
+  liveCommentPatch?: LiveCommentPatch | null;
   onClose: () => void;
+  onEditTile?: (tile: FilledTile) => void;
   onReact?: (drawingId: string, emoji: ReactionEmoji) => Promise<{ ok: boolean; mine?: ReactionEmoji | null }>;
+  onAddComment?: (drawingId: string, body: string) => Promise<{ ok: boolean; comment?: DrawingComment; error?: string }>;
+  onEditComment?: (commentId: string, body: string) => Promise<{ ok: boolean; comment?: DrawingComment; error?: string }>;
+  onDeleteComment?: (commentId: string) => Promise<{ ok: boolean; error?: string }>;
   onReportSubmit: (drawingId: string, reason: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -149,11 +162,29 @@ async function copyTextWithFallback(text: string): Promise<boolean> {
   return false;
 }
 
+function formatCommentTime(isoString: string): string {
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Dhaka",
+  }).format(parsed);
+}
+
 export function TileDetailSheet({
   tile,
   wallTheme = DEFAULT_WALL_THEME,
+  myArtistId = null,
+  liveCommentPatch = null,
   onClose,
+  onEditTile,
   onReact,
+  onAddComment,
+  onEditComment,
+  onDeleteComment,
   onReportSubmit,
 }: TileDetailSheetProps) {
   const [copied, setCopied] = useState(false);
@@ -164,6 +195,14 @@ export function TileDetailSheet({
   const [origin, setOrigin] = useState("");
   const [reacting, setReacting] = useState(false);
   const [myReaction, setMyReaction] = useState<ReactionEmoji | null>(null);
+  const [comments, setComments] = useState<DrawingComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentInput, setCommentInput] = useState("");
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentText, setEditingCommentText] = useState("");
+  const [commentEditSaving, setCommentEditSaving] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const activeTileIdRef = useRef<string | null>(null);
   activeTileIdRef.current = tile?.id ?? null;
@@ -183,12 +222,17 @@ export function TileDetailSheet({
 
   const activeTileKey = tile?.id ?? null;
   const activeDrawingId = tile?.drawingId ?? null;
+  const activeIsHidden = Boolean(tile?.isHidden);
 
   useEffect(() => {
     clearCopyTimer();
     setCopied(false);
     setShowReportForm(false);
     setReason(REPORT_REASONS[0]);
+    setCommentInput("");
+    setCommentError(null);
+    setEditingCommentId(null);
+    setEditingCommentText("");
     if (activeDrawingId) {
       const savedReaction = readStoredMap(MY_REACTIONS_STORAGE_KEY)[activeDrawingId];
       setMyReaction(savedReaction === "love" || savedReaction === "fire" || savedReaction === "haha" ? savedReaction : null);
@@ -197,9 +241,53 @@ export function TileDetailSheet({
     } else {
       setMyReaction(null);
       setReportStatus(null);
+      setComments([]);
     }
     return () => clearCopyTimer();
   }, [activeTileKey, activeDrawingId, clearCopyTimer]);
+
+  useEffect(() => {
+    if (!activeDrawingId || activeIsHidden) {
+      setComments([]);
+      setCommentsLoading(false);
+      return;
+    }
+    let active = true;
+    setCommentsLoading(true);
+    fetch(`/api/comments?drawing_id=${encodeURIComponent(activeDrawingId)}`, {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as { comments?: DrawingComment[] };
+        if (active && Array.isArray(data.comments)) {
+          setComments(data.comments);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setCommentsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeDrawingId, activeIsHidden]);
+
+  useEffect(() => {
+    if (!liveCommentPatch || !activeDrawingId || liveCommentPatch.drawingId !== activeDrawingId) return;
+    if (liveCommentPatch.type === "tile_commented") {
+      setComments((prev) =>
+        prev.some((c) => c.id === liveCommentPatch.comment.id) ? prev : [...prev, liveCommentPatch.comment],
+      );
+    } else if (liveCommentPatch.type === "comment_updated") {
+      setComments((prev) =>
+        prev.map((c) => (c.id === liveCommentPatch.comment.id ? liveCommentPatch.comment : c)),
+      );
+    } else if (liveCommentPatch.type === "comment_deleted") {
+      setComments((prev) => prev.filter((c) => c.id !== liveCommentPatch.commentId));
+    }
+  }, [liveCommentPatch, activeDrawingId]);
 
   useEffect(() => {
     if (!tile) return;
@@ -361,7 +449,17 @@ export function TileDetailSheet({
                 );
               })}
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {myArtistId && tile.artistId === myArtistId && onEditTile ? (
+                <button
+                  type="button"
+                  data-testid="edit-tile-btn"
+                  onClick={() => onEditTile(tile)}
+                  className="wall-btn min-h-[40px] cursor-pointer bg-[#FFC53D] px-3 py-1 text-xs font-bold text-[#1F2430] sm:min-h-0"
+                >
+                  ✏️ এডিট করো
+                </button>
+              ) : null}
               <button
                 type="button"
                 data-testid="tile-native-share-btn"
@@ -418,6 +516,173 @@ export function TileDetailSheet({
             </button>
           </div>
         </div>
+
+        {!tile.isHidden ? (
+          <div data-testid="comments-section" className="mb-4 space-y-2.5 border-t border-[#1F2430]/15 pt-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-[#1F2430]">
+                💬 মন্তব্য ({toBanglaDigits(comments.length || tile.commentCount || 0)})
+              </h3>
+            </div>
+
+            {commentsLoading ? (
+              <p className="text-xs text-[#1F2430]/60">মন্তব্য লোড হচ্ছে…</p>
+            ) : comments.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-[#1F2430]/20 bg-[#FFF7E8] px-3 py-2 text-xs text-[#1F2430]/65">
+                এখনো কোনো মন্তব্য নেই — প্রথম মন্তব্যটি করো!
+              </p>
+            ) : (
+              <ul className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
+                {comments.map((c) => (
+                  <li
+                    key={c.id}
+                    data-testid={`comment-item-${c.id}`}
+                    className="rounded-xl border border-[#1F2430]/15 bg-[#FFF7E8] px-3 py-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-bold text-[#0E9594]">{c.artistName}</span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="text-[10px] text-[#1F2430]/55">{formatCommentTime(c.createdAt)}</span>
+                        {myArtistId && c.artistId === myArtistId && onEditComment ? (
+                          <button
+                            type="button"
+                            data-testid="edit-comment-btn"
+                            onClick={() => {
+                              setEditingCommentId(c.id);
+                              setEditingCommentText(c.body);
+                            }}
+                            className="cursor-pointer font-bold text-[#0E9594] underline"
+                          >
+                            এডিট
+                          </button>
+                        ) : null}
+                        {myArtistId && c.artistId === myArtistId && onDeleteComment ? (
+                          <button
+                            type="button"
+                            data-testid="delete-comment-btn"
+                            onClick={async () => {
+                              const res = await onDeleteComment(c.id);
+                              if (res.ok) {
+                                setComments((prev) => prev.filter((item) => item.id !== c.id));
+                              }
+                            }}
+                            className="cursor-pointer font-bold text-[#DC2626] underline"
+                          >
+                            মুছো
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                    {editingCommentId === c.id && onEditComment ? (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const clean = editingCommentText.replace(/\s+/g, " ").trim();
+                          if (!clean || commentEditSaving) return;
+                          setCommentEditSaving(true);
+                          try {
+                            const res = await onEditComment(c.id, clean);
+                            if (res.ok && res.comment) {
+                              setComments((prev) => prev.map((item) => (item.id === c.id ? res.comment! : item)));
+                              setEditingCommentId(null);
+                              setEditingCommentText("");
+                            } else {
+                              setCommentError(res.error ?? "মন্তব্য আপডেট করা যায়নি।");
+                            }
+                          } finally {
+                            setCommentEditSaving(false);
+                          }
+                        }}
+                        className="mt-1.5 flex items-center gap-1.5"
+                      >
+                        <input
+                          type="text"
+                          maxLength={MAX_COMMENT_LENGTH}
+                          data-testid="edit-comment-input"
+                          value={editingCommentText}
+                          onChange={(e) => setEditingCommentText(e.target.value)}
+                          className="min-w-0 flex-1 rounded-lg border border-[#1F2430]/50 bg-white px-2 py-1 text-base font-semibold sm:text-xs"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="save-comment-edit-btn"
+                          disabled={commentEditSaving || !editingCommentText.trim()}
+                          className="cursor-pointer rounded-lg border border-[#1F2430] bg-[#0E9594] px-2 py-1 text-[11px] font-bold text-white disabled:opacity-50"
+                        >
+                          সেভ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCommentId(null);
+                            setEditingCommentText("");
+                          }}
+                          className="cursor-pointer rounded-lg border border-[#1F2430]/40 bg-white px-2 py-1 text-[11px] font-bold"
+                        >
+                          বাতিল
+                        </button>
+                      </form>
+                    ) : (
+                      <p className="mt-0.5 break-words text-[#1F2430]">{c.body}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {onAddComment ? (
+              <form
+                data-testid="comment-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const clean = commentInput.replace(/\s+/g, " ").trim();
+                  if (!clean || commentSubmitting) return;
+                  setCommentSubmitting(true);
+                  setCommentError(null);
+                  try {
+                    const res = await onAddComment(tile.drawingId, clean);
+                    if (res.ok && res.comment) {
+                      const created = res.comment;
+                      setCommentInput("");
+                      setComments((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
+                    } else {
+                      setCommentError(res.error ?? "মন্তব্য পাঠানো যায়নি।");
+                    }
+                  } finally {
+                    setCommentSubmitting(false);
+                  }
+                }}
+                className="space-y-1.5"
+              >
+                <div className="flex items-stretch gap-2">
+                  <input
+                    type="text"
+                    maxLength={MAX_COMMENT_LENGTH}
+                    data-testid="comment-input"
+                    value={commentInput}
+                    onChange={(e) => setCommentInput(e.target.value)}
+                    placeholder="এই ছবিটি নিয়ে কিছু লেখো…"
+                    aria-label="মন্তব্য লেখো"
+                    className="min-w-0 flex-1 rounded-xl border-2 border-[#1F2430]/60 bg-[#FFF7E8] px-3 py-1.5 text-base font-semibold text-[#1F2430] focus:border-[#0E9594] focus:outline-none sm:text-xs"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="comment-submit-btn"
+                    disabled={commentSubmitting || !commentInput.trim()}
+                    className="wall-btn shrink-0 cursor-pointer bg-[#0E9594] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    {commentSubmitting ? "…" : "পাঠাও"}
+                  </button>
+                </div>
+                {commentError ? (
+                  <p role="alert" className="text-[11px] font-semibold text-[#DC2626]">
+                    {commentError}
+                  </p>
+                ) : null}
+              </form>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="border-t border-[#1F2430]/15 pt-3">
           {showReportForm ? (

@@ -28,6 +28,7 @@ import {
   type ArtistIdentity,
   type AvatarState,
   type CameraState,
+  type DrawingComment,
   type FilledTile,
   type LockedTile,
   type ReactionEmoji,
@@ -39,6 +40,7 @@ import {
   type WallStats,
   type WallTheme,
 } from "@/lib/wall";
+import type { LiveCommentPatch } from "./TileDetailSheet";
 
 // Lazy-load heavy Studio and Detail Sheet chunks so initial `/` load stays ultra-fast
 const DrawingStudio = dynamic(
@@ -1011,6 +1013,7 @@ export function WallShell() {
   const [todayDhaka, setTodayDhaka] = useState<string>(() => getDhakaDateString());
 
   const [studioCoord, setStudioCoord] = useState<{ x: number; y: number } | null>(null);
+  const [editingTile, setEditingTile] = useState<FilledTile | null>(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [showRecoveryModal, setShowRecoveryModal] = useState(false);
   const [postSubmitCard, setPostSubmitCard] = useState<{
@@ -1041,6 +1044,7 @@ export function WallShell() {
   const [showAvatarControls, setShowAvatarControls] = useState(false);
   const [mobileSprint, setMobileSprint] = useState(false);
   const [showHallOfFame, setShowHallOfFame] = useState(false);
+  const [liveCommentPatch, setLiveCommentPatch] = useState<LiveCommentPatch | null>(null);
   const [onboardingStep, setOnboardingStep] = useState<number | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [remoteAvatars, setRemoteAvatars] = useState<Record<string, AvatarState>>({});
@@ -1081,6 +1085,7 @@ export function WallShell() {
   const hasAutoCenteredFreeSpotRef = useRef<boolean>(false);
   const recenterTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const commentSeqRef = useRef<number>(0);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -1318,6 +1323,45 @@ export function WallShell() {
         setSelectedTile((curr) =>
           curr && curr.drawingId === ev.drawingId ? { ...curr, reactions: ev.reactions } : curr,
         );
+      } else if (ev.type === "tile_commented") {
+        tileCacheRef.current.updateTileCommentCount(ev.x, ev.y, ev.commentCount);
+        setCacheRevision((r) => r + 1);
+        setSelectedTile((curr) =>
+          curr && curr.drawingId === ev.drawingId ? { ...curr, commentCount: ev.commentCount } : curr,
+        );
+        commentSeqRef.current += 1;
+        setLiveCommentPatch({
+          seq: commentSeqRef.current,
+          type: "tile_commented",
+          drawingId: ev.drawingId,
+          comment: ev.comment,
+        });
+        if (soundEnabledRef.current && ev.comment.artistId !== identityRef.current?.id) {
+          playWallAudioTone("chat");
+        }
+      } else if (ev.type === "comment_updated") {
+        commentSeqRef.current += 1;
+        setLiveCommentPatch({
+          seq: commentSeqRef.current,
+          type: "comment_updated",
+          drawingId: ev.drawingId,
+          comment: ev.comment,
+        });
+      } else if (ev.type === "comment_deleted") {
+        if (ev.x !== undefined && ev.y !== undefined) {
+          tileCacheRef.current.updateTileCommentCount(ev.x, ev.y, ev.commentCount);
+        }
+        setCacheRevision((r) => r + 1);
+        setSelectedTile((curr) =>
+          curr && curr.drawingId === ev.drawingId ? { ...curr, commentCount: ev.commentCount } : curr,
+        );
+        commentSeqRef.current += 1;
+        setLiveCommentPatch({
+          seq: commentSeqRef.current,
+          type: "comment_deleted",
+          drawingId: ev.drawingId,
+          commentId: ev.commentId,
+        });
       } else if (ev.type === "daily_reset") {
         if (identityRef.current) {
           persistIdentity({ ...identityRef.current, lastDrewDate: null, dailyDrawCount: 0 });
@@ -2228,6 +2272,29 @@ export function WallShell() {
     [ensureIdentity, findOpenCoordNear, persistIdentity, stats?.dailyLimit, studioCoord],
   );
 
+  const handleEditTileSubmit = useCallback(
+    async (pngDataUrl: string, title?: string): Promise<{ ok: boolean; error?: string; code?: string }> => {
+      if (!editingTile) return { ok: false, error: "কোনো ছবি সিলেক্ট করা নেই।" };
+      const artist = await ensureIdentity();
+
+      const res = await fetch("/api/tiles/edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Artist-Token": artist.token },
+        body: JSON.stringify({ drawing_id: editingTile.drawingId, image: pngDataUrl, title }),
+      });
+
+      const body = (await res.json()) as { ok?: boolean; tile?: FilledTile; error?: string; code?: string };
+      if (!res.ok || !body.tile) return { ok: false, error: body.error ?? "আপডেট সেভ করা যায়নি।", code: body.code };
+
+      tileCacheRef.current.upsertTile(body.tile);
+      setCacheRevision((r) => r + 1);
+      setEditingTile(null);
+      showToast("✨ ছবিটি আপডেট হয়ে দেয়ালে সেভ হয়েছে!");
+      return { ok: true };
+    },
+    [editingTile, ensureIdentity, showToast],
+  );
+
   const handleSaveName = async (event: React.FormEvent) => {
     event.preventDefault();
     if (savingName || !nameInput.trim()) return;
@@ -2320,6 +2387,102 @@ export function WallShell() {
     }
   };
 
+  const handleAddComment = useCallback(
+    async (
+      drawingId: string,
+      bodyText: string,
+    ): Promise<{ ok: boolean; comment?: DrawingComment; error?: string }> => {
+      try {
+        const artist = await ensureIdentity();
+        const res = await fetch("/api/comments", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Artist-Token": artist.token },
+          body: JSON.stringify({ drawing_id: drawingId, body: bodyText }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          x?: number;
+          y?: number;
+          comment?: DrawingComment;
+          commentCount?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.comment) {
+          return { ok: false, error: data.error ?? "মন্তব্য পাঠানো যায়নি।" };
+        }
+        if (data.x !== undefined && data.y !== undefined && typeof data.commentCount === "number") {
+          tileCacheRef.current.updateTileCommentCount(data.x, data.y, data.commentCount);
+        }
+        setSelectedTile((curr) =>
+          curr && curr.drawingId === drawingId && typeof data.commentCount === "number"
+            ? { ...curr, commentCount: data.commentCount }
+            : curr,
+        );
+        setCacheRevision((r) => r + 1);
+        return { ok: true, comment: data.comment };
+      } catch {
+        return { ok: false, error: "নেটওয়ার্ক সমস্যা, আবার চেষ্টা করো।" };
+      }
+    },
+    [ensureIdentity],
+  );
+
+  const handleEditComment = useCallback(
+    async (
+      commentId: string,
+      bodyText: string,
+    ): Promise<{ ok: boolean; comment?: DrawingComment; error?: string }> => {
+      try {
+        const artist = await ensureIdentity();
+        const res = await fetch("/api/comments", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", "X-Artist-Token": artist.token },
+          body: JSON.stringify({ comment_id: commentId, body: bodyText }),
+        });
+        const data = (await res.json()) as { ok?: boolean; comment?: DrawingComment; error?: string };
+        if (!res.ok || !data.comment) return { ok: false, error: data.error ?? "মন্তব্য আপডেট করা যায়নি।" };
+        return { ok: true, comment: data.comment };
+      } catch {
+        return { ok: false, error: "নেটওয়ার্ক সমস্যা।" };
+      }
+    },
+    [ensureIdentity],
+  );
+
+  const handleDeleteComment = useCallback(
+    async (commentId: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const artist = await ensureIdentity();
+        const res = await fetch(`/api/comments?id=${encodeURIComponent(commentId)}`, {
+          method: "DELETE",
+          headers: { "X-Artist-Token": artist.token },
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          x?: number;
+          y?: number;
+          drawingId?: string;
+          commentCount?: number;
+          error?: string;
+        };
+        if (!res.ok) return { ok: false, error: data.error ?? "মন্তব্য মোছা যায়নি।" };
+        if (data.x !== undefined && data.y !== undefined && typeof data.commentCount === "number") {
+          tileCacheRef.current.updateTileCommentCount(data.x, data.y, data.commentCount);
+        }
+        setSelectedTile((curr) =>
+          curr && curr.drawingId === data.drawingId && typeof data.commentCount === "number"
+            ? { ...curr, commentCount: data.commentCount }
+            : curr,
+        );
+        setCacheRevision((r) => r + 1);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "নেটওয়ার্ক সমস্যা।" };
+      }
+    },
+    [ensureIdentity],
+  );
+
   const handleReportSubmit = useCallback(
     async (drawingId: string, reason: string): Promise<{ ok: boolean; error?: string }> => {
       try {
@@ -2349,19 +2512,20 @@ export function WallShell() {
   const remainingToday = Math.max(0, dailyLimit - usedToday);
   const drewToday = remainingToday <= 0;
 
+  const activeStudioCoord = studioCoord ?? (editingTile ? { x: editingTile.x, y: editingTile.y } : null);
   const studioNeighbors = useMemo(() => {
-    if (!studioCoord) return [] as Tile[];
+    if (!activeStudioCoord) return [] as Tile[];
     const list: Tile[] = [];
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dy === 0) continue;
-        const t = tileCacheRef.current.getTile(studioCoord.x + dx, studioCoord.y + dy);
+        const t = tileCacheRef.current.getTile(activeStudioCoord.x + dx, activeStudioCoord.y + dy);
         if (t && (t.status === "filled" || t.status === "locked")) list.push(t);
       }
     }
     return list;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studioCoord, cacheRevision]);
+  }, [activeStudioCoord?.x, activeStudioCoord?.y, cacheRevision]);
 
   const handleStatsUpdate = useCallback(
     (nextStats: WallStats) => {
@@ -2903,6 +3067,7 @@ export function WallShell() {
 
       {onboardingStep !== null &&
       !studioCoord &&
+      !editingTile &&
       !selectedTile &&
       !showRecoveryModal &&
       !showRulesModal &&
@@ -2964,8 +3129,17 @@ export function WallShell() {
       <TileDetailSheet
         tile={selectedTile}
         wallTheme={wallTheme}
+        myArtistId={identity?.id ?? null}
+        liveCommentPatch={liveCommentPatch}
         onClose={() => setSelectedTile(null)}
+        onEditTile={(t) => {
+          setSelectedTile(null);
+          setEditingTile(t);
+        }}
         onReact={handleReact}
+        onAddComment={handleAddComment}
+        onEditComment={handleEditComment}
+        onDeleteComment={handleDeleteComment}
         onReportSubmit={handleReportSubmit}
       />
 
@@ -2980,6 +3154,20 @@ export function WallShell() {
           onSubmitDrawing={handleStudioSubmit}
           onCancel={handleStudioCancel}
           onReclaimLock={() => claimCoord(studioCoord.x, studioCoord.y)}
+        />
+      ) : editingTile ? (
+        <DrawingStudio
+          x={editingTile.x}
+          y={editingTile.y}
+          neighborTiles={studioNeighbors}
+          wallTheme={wallTheme}
+          dailyPrompt={dailyPrompt}
+          initialImageUrl={editingTile.imageUrl}
+          initialTitle={editingTile.title ?? ""}
+          isEditing
+          onSubmitDrawing={handleEditTileSubmit}
+          onCancel={() => setEditingTile(null)}
+          onReclaimLock={async () => ({ ok: true })}
         />
       ) : null}
 
@@ -3242,7 +3430,7 @@ export function WallShell() {
                 ✏️ <strong>হাঁটো ও লাইভ চ্যাট:</strong> উপরের <strong>&ldquo;হাঁটো ও চ্যাট&rdquo;</strong> বাটনে ক্লিক করলে পেন্সিল ক্যারেক্টার আসবে — ঘুরে ঘুরে অন্যদের সাথে কথা বলতে পারবে।
               </li>
               <li className="rounded-xl border border-[#1F2430]/15 bg-[#FFF7E8] px-3 py-2">
-                ⏳ <strong>দৈনিক সুযোগ:</strong> প্রতিদিন নির্দিষ্ট সংখ্যক টাইল আঁকা বা লেখা যাবে (রাত ১২:০০টায় রিসেট), সময়ের কোনো তাড়া নেই — একবার দেয়ালে বসলে তা আর এডিট করা যায় না।
+                ⏳ <strong>দৈনিক সুযোগ:</strong> প্রতিদিন নির্দিষ্ট সংখ্যক টাইল আঁকা বা লেখা যাবে (রাত ১২:০০টায় রিসেট), সময়ের কোনো তাড়া নেই — নিজের আঁকা ছবিতে ক্লিক করে যেকোনো সময় এডিট করতে পারবে।
               </li>
             </ul>
 

@@ -6,6 +6,7 @@ import {
   CHAT_TTL_MS,
   DEFAULT_WALL_THEME,
   MAX_CHAT_LENGTH,
+  MAX_COMMENT_LENGTH,
   MAX_QUERY_AREA,
   MAX_QUERY_SPAN,
   findRecommendedFreeSpot,
@@ -21,6 +22,7 @@ import {
   type ClaimResponse,
   type CloudflareEnv,
   type D1Database,
+  type DrawingComment,
   type DurableObjectNamespace,
   type FilledTile,
   type HallOfFameEntry,
@@ -237,6 +239,27 @@ function appendVersionIfMissing(url: string, version: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}v=${encodeURIComponent(version)}`;
 }
 
+function imgVersionFromBase64(dataUrl: string): string {
+  const start = Math.max(0, dataUrl.length - 36);
+  const slice = dataUrl.slice(start, start + 12).replace(/[^a-zA-Z0-9_-]/g, "");
+  return `${slice}${dataUrl.length}`;
+}
+
+function resolveD1ImageUrl(
+  x: number,
+  y: number,
+  drawingId: string,
+  imageUrl: string | null,
+  imgVer: string | null | undefined,
+  r2PublicUrl?: string,
+): string {
+  const ver = imgVer || drawingId.slice(0, 8);
+  if (!imageUrl || imageUrl.startsWith("data:")) {
+    return buildTileImageUrl(x, y, r2PublicUrl, ver);
+  }
+  return appendVersionIfMissing(imageUrl, ver);
+}
+
 function keyOf(x: number, y: number): string {
   return `${x},${y}`;
 }
@@ -359,6 +382,14 @@ export interface WallStore {
     now?: Date,
     title?: string,
   ): Promise<{ result: SubmitResponse; stats: WallStats }>;
+  editTile(
+    artistId: string,
+    drawingId: string,
+    pngBytes: Uint8Array,
+    clientKey: string,
+    now?: Date,
+    title?: string,
+  ): Promise<{ tile: FilledTile; stats: WallStats }>;
   toggleReaction(
     artistId: string,
     drawingId: string,
@@ -366,6 +397,23 @@ export interface WallStore {
     clientKey: string,
     now?: Date,
   ): Promise<{ x: number; y: number; drawingId: string; reactions: ReactionCounts; mine: ReactionEmoji | null; stats: WallStats }>;
+  getComments(drawingId: string): Promise<DrawingComment[]>;
+  createComment(
+    artistId: string,
+    drawingId: string,
+    rawBody: string,
+    clientKey: string,
+    now?: Date,
+  ): Promise<{ x: number; y: number; drawingId: string; comment: DrawingComment; commentCount: number }>;
+  updateComment(
+    artistId: string,
+    commentId: string,
+    rawBody: string,
+  ): Promise<{ drawingId: string; comment: DrawingComment } | null>;
+  deleteComment(
+    artistId: string,
+    commentId: string,
+  ): Promise<{ x: number; y: number; drawingId: string; commentId: string; commentCount: number } | null>;
   createReport(artistId: string, drawingId: string, reason: string, clientKey: string, now?: Date): Promise<{ hidden: boolean; x: number; y: number }>;
   getTimelapse(): Promise<TimelapseResponse>;
   getTileImage(key: string): Promise<Uint8Array | null>;
@@ -386,6 +434,7 @@ interface TileQueryRow {
   drawing_id: string | null;
   artist_id: string | null;
   image_url: string | null;
+  img_ver?: string | null;
   title: string | null;
   is_hidden: number | null;
   drawing_created_at: string | null;
@@ -400,12 +449,33 @@ interface ArtistRow {
   drawing_count: number;
 }
 
+const d1CommentsReadySet = new WeakSet<D1Database>();
+
 export class D1WallStore implements WallStore {
   constructor(
     private readonly db: D1Database,
     private readonly bucket?: R2Bucket,
     private readonly r2PublicUrl?: string,
   ) {}
+
+  private async ensureCommentsTable(): Promise<void> {
+    if (d1CommentsReadySet.has(this.db)) return;
+    await this.db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS comments (
+          id TEXT PRIMARY KEY,
+          drawing_id TEXT NOT NULL REFERENCES drawings(id),
+          artist_id TEXT NOT NULL REFERENCES artists(id),
+          body TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        )`,
+      )
+      .run();
+    await this.db
+      .prepare("CREATE INDEX IF NOT EXISTS idx_comments_drawing_id ON comments(drawing_id, created_at)")
+      .run();
+    d1CommentsReadySet.add(this.db);
+  }
 
   private async checkRateLimit(key: string, limit: number, windowMs: number, now: Date) {
     const nowMs = now.getTime();
@@ -582,14 +652,17 @@ export class D1WallStore implements WallStore {
         .catch(() => ({ results: [] as { x: number; y: number }[] })),
       this.db
         .prepare(
-          `SELECT d.id, d.tile_x AS x, d.tile_y AS y, d.image_url, d.title, d.created_at,
-                  a.display_name AS artist_name,
+          `SELECT d.id, d.tile_x AS x, d.tile_y AS y,
+                  CASE WHEN d.image_url LIKE 'data:%' THEN NULL ELSE d.image_url END AS image_url,
+                  CASE WHEN d.image_url LIKE 'data:%' THEN (substr(d.image_url, max(1, length(d.image_url) - 36), 12) || length(d.image_url)) ELSE NULL END AS img_ver,
+                  d.title, d.created_at,
+                  COALESCE(a.display_name, 'অজানা শিল্পী') AS artist_name,
                   COUNT(r.emoji) AS total_reactions,
                   SUM(CASE WHEN r.emoji = 'love' THEN 1 ELSE 0 END) AS r_love,
                   SUM(CASE WHEN r.emoji = 'fire' THEN 1 ELSE 0 END) AS r_fire,
                   SUM(CASE WHEN r.emoji = 'haha' THEN 1 ELSE 0 END) AS r_haha
            FROM drawings d
-           JOIN artists a ON a.id = d.artist_id
+           LEFT JOIN artists a ON a.id = d.artist_id
            JOIN reactions r ON r.drawing_id = d.id
            WHERE d.is_hidden = 0
            GROUP BY d.id
@@ -602,6 +675,7 @@ export class D1WallStore implements WallStore {
           x: number;
           y: number;
           image_url: string | null;
+          img_ver: string | null;
           title: string | null;
           created_at: string;
           artist_name: string | null;
@@ -618,7 +692,7 @@ export class D1WallStore implements WallStore {
       id: h.id,
       x: h.x,
       y: h.y,
-      imageUrl: appendVersionIfMissing(h.image_url ?? buildTileImageUrl(h.x, h.y, this.r2PublicUrl, h.id.slice(0, 8)), h.id.slice(0, 8)),
+      imageUrl: resolveD1ImageUrl(h.x, h.y, h.id, h.image_url, h.img_ver, this.r2PublicUrl),
       artistName: h.artist_name ?? "অজানা শিল্পী",
       caption: h.title ?? null,
       totalReactions: Number(h.total_reactions),
@@ -647,11 +721,14 @@ export class D1WallStore implements WallStore {
 
   async getViewportTiles(bounds: TilesQueryBounds, now: Date = new Date()): Promise<TilesApiResponse> {
     const nowIso = now.toISOString();
-    const [{ results }, reactionRows] = await Promise.all([
+    const [{ results }, reactionRows, commentRows] = await Promise.all([
       this.db
         .prepare(
           `SELECT t.x, t.y, t.status, t.locked_by, t.lock_expires_at,
-                  d.id AS drawing_id, d.artist_id, d.image_url, d.title, d.is_hidden, d.created_at AS drawing_created_at,
+                  d.id AS drawing_id, d.artist_id,
+                  CASE WHEN d.image_url LIKE 'data:%' THEN NULL ELSE d.image_url END AS image_url,
+                  CASE WHEN d.image_url LIKE 'data:%' THEN (substr(d.image_url, max(1, length(d.image_url) - 36), 12) || length(d.image_url)) ELSE NULL END AS img_ver,
+                  d.title, d.is_hidden, d.created_at AS drawing_created_at,
                   a.display_name AS artist_name
            FROM tiles t
            LEFT JOIN drawings d ON d.tile_x = t.x AND d.tile_y = t.y
@@ -670,6 +747,16 @@ export class D1WallStore implements WallStore {
         .bind(bounds.minX, bounds.maxX, bounds.minY, bounds.maxY)
         .all<{ drawing_id: string; emoji: ReactionEmoji; cnt: number }>()
         .catch(() => ({ results: [] as { drawing_id: string; emoji: ReactionEmoji; cnt: number }[] })),
+      this.db
+        .prepare(
+          `SELECT c.drawing_id, COUNT(*) AS cnt
+           FROM comments c JOIN drawings d ON d.id = c.drawing_id
+           WHERE d.tile_x BETWEEN ? AND ? AND d.tile_y BETWEEN ? AND ?
+           GROUP BY c.drawing_id`,
+        )
+        .bind(bounds.minX, bounds.maxX, bounds.minY, bounds.maxY)
+        .all<{ drawing_id: string; cnt: number }>()
+        .catch(() => ({ results: [] as { drawing_id: string; cnt: number }[] })),
     ]);
 
     const reactionMap = new Map<string, ReactionCounts>();
@@ -677,6 +764,11 @@ export class D1WallStore implements WallStore {
       const counts = reactionMap.get(r.drawing_id) ?? emptyReactions();
       if (isReactionEmoji(r.emoji)) counts[r.emoji] = Number(r.cnt);
       reactionMap.set(r.drawing_id, counts);
+    }
+
+    const commentCountMap = new Map<string, number>();
+    for (const c of commentRows.results) {
+      commentCountMap.set(c.drawing_id, Number(c.cnt));
     }
 
     const tiles: Tile[] = [];
@@ -689,13 +781,11 @@ export class D1WallStore implements WallStore {
           status: "filled",
           drawingId: row.drawing_id,
           artistId: row.artist_id ?? "",
-          imageUrl: appendVersionIfMissing(
-            row.image_url ?? buildTileImageUrl(row.x, row.y, this.r2PublicUrl, row.drawing_id.slice(0, 8)),
-            row.drawing_id.slice(0, 8),
-          ),
+          imageUrl: resolveD1ImageUrl(row.x, row.y, row.drawing_id, row.image_url, row.img_ver, this.r2PublicUrl),
           artistName: row.artist_name ?? "অজানা শিল্পী",
           title: row.title ?? undefined,
           reactions: reactionMap.get(row.drawing_id) ?? emptyReactions(),
+          commentCount: commentCountMap.get(row.drawing_id) ?? 0,
           isHidden: Number(row.is_hidden ?? 0) === 1,
           createdAt: row.drawing_created_at ?? nowIso,
         });
@@ -826,15 +916,18 @@ export class D1WallStore implements WallStore {
 
     const r2Key = `${x}_${y}.png`;
     const drawingId = crypto.randomUUID();
-    let imageUrl: string;
+    let storedImageUrl: string;
+    let publicImageUrl: string;
     if (this.bucket) {
       await this.bucket.put(r2Key, cleanPng, {
         httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
       });
-      imageUrl = buildTileImageUrl(x, y, this.r2PublicUrl, drawingId.slice(0, 8));
+      storedImageUrl = buildTileImageUrl(x, y, this.r2PublicUrl, drawingId.slice(0, 8));
+      publicImageUrl = storedImageUrl;
     } else {
-      // Persist PNG inline in D1 when R2 is not yet enabled on the Cloudflare account
-      imageUrl = encodeBase64Png(cleanPng);
+      // Persist PNG inline in D1 when R2 is not enabled, and serve via /api/images/ so JSON payloads stay tiny
+      storedImageUrl = encodeBase64Png(cleanPng);
+      publicImageUrl = buildTileImageUrl(x, y, this.r2PublicUrl, imgVersionFromBase64(storedImageUrl));
     }
 
     try {
@@ -848,7 +941,7 @@ export class D1WallStore implements WallStore {
                  AND (a.last_drew_date IS NULL OR a.last_drew_date != ? OR a.daily_draw_count < ?)
              ), ?, ?, 0, ?)`,
           )
-          .bind(drawingId, x, y, x, y, artistId, nowIso, todayDhaka, dailyLimit, imageUrl, cleanTitle ?? null, nowIso),
+          .bind(drawingId, x, y, x, y, artistId, nowIso, todayDhaka, dailyLimit, storedImageUrl, cleanTitle ?? null, nowIso),
         this.db.prepare("UPDATE tiles SET status = 'filled', locked_by = NULL, lock_expires_at = NULL WHERE x = ? AND y = ?").bind(x, y),
         this.db
           .prepare("UPDATE artists SET last_drew_date = ?, daily_draw_count = CASE WHEN last_drew_date = ? THEN daily_draw_count + 1 ELSE 1 END WHERE id = ?")
@@ -866,10 +959,11 @@ export class D1WallStore implements WallStore {
       status: "filled",
       drawingId,
       artistId,
-      imageUrl,
+      imageUrl: publicImageUrl,
       artistName: preArtist.display_name,
       title: cleanTitle,
       reactions: emptyReactions(),
+      commentCount: 0,
       isHidden: false,
       createdAt: nowIso,
       isNew: true,
@@ -885,6 +979,99 @@ export class D1WallStore implements WallStore {
       },
       stats: await this.getStats(now),
     };
+  }
+
+  async editTile(
+    artistId: string,
+    drawingId: string,
+    pngBytes: Uint8Array,
+    clientKey: string,
+    now: Date = new Date(),
+    title?: string,
+  ): Promise<{ tile: FilledTile; stats: WallStats }> {
+    await this.checkRateLimit(`edit:${artistId}:${clientKey}`, 15, 60 * 1000, now);
+    const { bytes: cleanPng } = validateAndSanitizePng(pngBytes);
+    const cleanTitle = title?.replace(/\s+/g, " ").trim().slice(0, 60) || undefined;
+
+    const row = await this.db
+      .prepare(
+        `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.is_hidden, d.created_at,
+                COALESCE(a.display_name, 'অজানা শিল্পী') AS artist_name
+         FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id
+         WHERE d.id = ?`,
+      )
+      .bind(drawingId)
+      .first<{
+        id: string;
+        tile_x: number;
+        tile_y: number;
+        artist_id: string;
+        is_hidden: number;
+        created_at: string;
+        artist_name: string;
+      }>();
+
+    if (!row) throw new ApiError(404, "ছবিটি পাওয়া যায়নি।", "DRAWING_NOT_FOUND");
+    if (row.artist_id !== artistId) {
+      throw new ApiError(403, "শুধু নিজের আঁকা ছবিই এডিট করতে পারবে।", "FORBIDDEN");
+    }
+    if (Number(row.is_hidden) === 1) {
+      throw new ApiError(403, "রিপোর্টে লুকানো ছবি এডিট করা যাবে না।", "DRAWING_HIDDEN");
+    }
+
+    const r2Key = `${row.tile_x}_${row.tile_y}.png`;
+    let storedImageUrl: string;
+    let publicImageUrl: string;
+    if (this.bucket) {
+      await this.bucket.put(r2Key, cleanPng, {
+        httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
+      });
+      storedImageUrl = buildTileImageUrl(row.tile_x, row.tile_y, this.r2PublicUrl, crypto.randomUUID().slice(0, 8));
+      publicImageUrl = storedImageUrl;
+    } else {
+      storedImageUrl = encodeBase64Png(cleanPng);
+      publicImageUrl = buildTileImageUrl(row.tile_x, row.tile_y, this.r2PublicUrl, imgVersionFromBase64(storedImageUrl));
+    }
+
+    await this.db
+      .prepare("UPDATE drawings SET image_url = ?, title = ? WHERE id = ?")
+      .bind(storedImageUrl, cleanTitle ?? null, row.id)
+      .run();
+
+    const [reactionRows, commentCountRow] = await Promise.all([
+      this.db
+        .prepare("SELECT emoji, COUNT(*) AS cnt FROM reactions WHERE drawing_id = ? GROUP BY emoji")
+        .bind(row.id)
+        .all<{ emoji: string; cnt: number }>(),
+      this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM comments WHERE drawing_id = ?")
+        .bind(row.id)
+        .first<{ cnt: number }>()
+        .catch(() => ({ cnt: 0 })),
+    ]);
+
+    const reactions = emptyReactions();
+    for (const r of reactionRows.results) {
+      if (isReactionEmoji(r.emoji)) reactions[r.emoji] = Number(r.cnt);
+    }
+
+    const tile: FilledTile = {
+      id: keyOf(row.tile_x, row.tile_y),
+      x: row.tile_x,
+      y: row.tile_y,
+      status: "filled",
+      drawingId: row.id,
+      artistId: row.artist_id,
+      imageUrl: publicImageUrl,
+      artistName: row.artist_name,
+      title: cleanTitle,
+      reactions,
+      commentCount: Number(commentCountRow?.cnt ?? 0),
+      isHidden: false,
+      createdAt: row.created_at,
+    };
+
+    return { tile, stats: await this.getStats(now) };
   }
 
   async toggleReaction(
@@ -930,6 +1117,156 @@ export class D1WallStore implements WallStore {
     return { x: drawing.tile_x, y: drawing.tile_y, drawingId, reactions, mine, stats: await this.getStats(now) };
   }
 
+  async getComments(drawingId: string): Promise<DrawingComment[]> {
+    await this.ensureCommentsTable();
+    const res = await this.db
+      .prepare(
+        `SELECT c.id, c.drawing_id, c.artist_id, c.body, c.created_at,
+                COALESCE(a.display_name, 'অজানা শিল্পী') AS artist_name
+         FROM comments c LEFT JOIN artists a ON a.id = c.artist_id
+         WHERE c.drawing_id = ?
+         ORDER BY c.created_at ASC
+         LIMIT 80`,
+      )
+      .bind(drawingId)
+      .all<{ id: string; drawing_id: string; artist_id: string; body: string; created_at: string; artist_name: string }>();
+
+    return res.results.map((r) => ({
+      id: r.id,
+      drawingId: r.drawing_id,
+      artistId: r.artist_id,
+      artistName: r.artist_name,
+      body: r.body,
+      createdAt: r.created_at,
+    }));
+  }
+
+  async createComment(
+    artistId: string,
+    drawingId: string,
+    rawBody: string,
+    clientKey: string,
+    now: Date = new Date(),
+  ): Promise<{ x: number; y: number; drawingId: string; comment: DrawingComment; commentCount: number }> {
+    await this.checkRateLimit(`comment:${artistId}:${clientKey}`, 15, 60 * 1000, now);
+    const cleanBody = rawBody.replace(/\s+/g, " ").trim().slice(0, MAX_COMMENT_LENGTH);
+    if (!cleanBody) throw new ApiError(400, "আগে মন্তব্য লেখো!", "EMPTY_COMMENT");
+
+    await this.ensureCommentsTable();
+    const [drawing, artist] = await Promise.all([
+      this.db
+        .prepare("SELECT id, tile_x, tile_y FROM drawings WHERE id = ? AND is_hidden = 0")
+        .bind(drawingId)
+        .first<{ id: string; tile_x: number; tile_y: number }>(),
+      this.db
+        .prepare("SELECT display_name FROM artists WHERE id = ?")
+        .bind(artistId)
+        .first<{ display_name: string }>(),
+    ]);
+    if (!drawing) throw new ApiError(404, "ছবিটি পাওয়া যায়নি।", "DRAWING_NOT_FOUND");
+    if (!artist) throw new ApiError(401, "অবৈধ শিল্পী টোকেন।", "UNAUTHORIZED");
+
+    const id = crypto.randomUUID();
+    const createdAt = now.toISOString();
+    await this.db
+      .prepare("INSERT INTO comments (id, drawing_id, artist_id, body, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(id, drawingId, artistId, cleanBody, createdAt)
+      .run();
+
+    const cntRow = await this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM comments WHERE drawing_id = ?")
+      .bind(drawingId)
+      .first<{ cnt: number }>();
+
+    return {
+      x: drawing.tile_x,
+      y: drawing.tile_y,
+      drawingId,
+      comment: {
+        id,
+        drawingId,
+        artistId,
+        artistName: artist.display_name,
+        body: cleanBody,
+        createdAt,
+      },
+      commentCount: Number(cntRow?.cnt ?? 1),
+    };
+  }
+
+  async updateComment(
+    artistId: string,
+    commentId: string,
+    rawBody: string,
+  ): Promise<{ drawingId: string; comment: DrawingComment } | null> {
+    const cleanBody = rawBody.replace(/\s+/g, " ").trim().slice(0, MAX_COMMENT_LENGTH);
+    if (!cleanBody) throw new ApiError(400, "আগে মন্তব্য লেখো!", "EMPTY_COMMENT");
+
+    await this.ensureCommentsTable();
+    const row = await this.db
+      .prepare(
+        `SELECT c.id, c.drawing_id, c.artist_id, c.created_at,
+                COALESCE(a.display_name, 'অজানা শিল্পী') AS artist_name
+         FROM comments c LEFT JOIN artists a ON a.id = c.artist_id
+         WHERE c.id = ?`,
+      )
+      .bind(commentId)
+      .first<{ id: string; drawing_id: string; artist_id: string; created_at: string; artist_name: string }>();
+
+    if (!row) return null;
+    if (row.artist_id !== artistId) {
+      throw new ApiError(403, "শুধু নিজের মন্তব্যই এডিট করতে পারবে।", "FORBIDDEN");
+    }
+
+    await this.db.prepare("UPDATE comments SET body = ? WHERE id = ?").bind(cleanBody, commentId).run();
+
+    return {
+      drawingId: row.drawing_id,
+      comment: {
+        id: row.id,
+        drawingId: row.drawing_id,
+        artistId: row.artist_id,
+        artistName: row.artist_name,
+        body: cleanBody,
+        createdAt: row.created_at,
+      },
+    };
+  }
+
+  async deleteComment(
+    artistId: string,
+    commentId: string,
+  ): Promise<{ x: number; y: number; drawingId: string; commentId: string; commentCount: number } | null> {
+    await this.ensureCommentsTable();
+    const row = await this.db
+      .prepare(
+        `SELECT c.id, c.drawing_id, c.artist_id, d.tile_x, d.tile_y
+         FROM comments c JOIN drawings d ON d.id = c.drawing_id
+         WHERE c.id = ?`,
+      )
+      .bind(commentId)
+      .first<{ id: string; drawing_id: string; artist_id: string; tile_x: number; tile_y: number }>();
+
+    if (!row) return null;
+    if (row.artist_id !== artistId) {
+      throw new ApiError(403, "শুধু নিজের মন্তব্যই মুছতে পারবে।", "FORBIDDEN");
+    }
+
+    await this.db.prepare("DELETE FROM comments WHERE id = ?").bind(commentId).run();
+    const cntRow = await this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM comments WHERE drawing_id = ?")
+      .bind(row.drawing_id)
+      .first<{ cnt: number }>();
+
+    return {
+      x: row.tile_x,
+      y: row.tile_y,
+      drawingId: row.drawing_id,
+      commentId,
+      commentCount: Number(cntRow?.cnt ?? 0),
+    };
+  }
+
   async createReport(artistId: string, drawingId: string, reason: string, clientKey: string, now: Date = new Date()): Promise<{ hidden: boolean; x: number; y: number }> {
     await this.checkRateLimit(`report:${artistId}:${clientKey}`, 15, 10 * 60 * 1000, now);
     const cleanReason = reason.trim().slice(0, 300);
@@ -956,12 +1293,15 @@ export class D1WallStore implements WallStore {
     const [{ results }, theme] = await Promise.all([
       this.db
         .prepare(
-          `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.created_at,
+          `SELECT d.id, d.tile_x, d.tile_y, d.artist_id,
+                  CASE WHEN d.image_url LIKE 'data:%' THEN NULL ELSE d.image_url END AS image_url,
+                  CASE WHEN d.image_url LIKE 'data:%' THEN (substr(d.image_url, max(1, length(d.image_url) - 36), 12) || length(d.image_url)) ELSE NULL END AS img_ver,
+                  d.created_at,
                   COALESCE(a.display_name, 'অজানা শিল্পী') AS display_name
            FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id
            WHERE d.is_hidden = 0 ORDER BY d.created_at ASC, d.tile_x ASC, d.tile_y ASC`,
         )
-        .all<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string; created_at: string; display_name: string }>(),
+        .all<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string | null; img_ver: string | null; created_at: string; display_name: string }>(),
       this.getTheme(),
     ]);
 
@@ -973,7 +1313,7 @@ export class D1WallStore implements WallStore {
           y: r.tile_y,
           artistId: r.artist_id,
           artistName: r.display_name,
-          imageUrl: appendVersionIfMissing(r.image_url, r.id.slice(0, 8)),
+          imageUrl: resolveD1ImageUrl(r.tile_x, r.tile_y, r.id, r.image_url, r.img_ver, this.r2PublicUrl),
           createdAt: r.created_at,
           dhakaDate: getDhakaDateString(new Date(r.created_at)),
         })),
@@ -985,7 +1325,7 @@ export class D1WallStore implements WallStore {
   async getTileImage(key: string): Promise<Uint8Array | null> {
     if (this.bucket) {
       const obj = await this.bucket.get(key);
-      return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+      if (obj) return new Uint8Array(await obj.arrayBuffer());
     }
     const match = /^(-?\d+)_(-?\d+)\.png$/.exec(key);
     if (!match) return null;
@@ -1008,12 +1348,15 @@ export class D1WallStore implements WallStore {
     const [drawingsRes, reportsRes, locksRes, countsRow] = await Promise.all([
       this.db
         .prepare(
-          `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.is_hidden, d.created_at,
+          `SELECT d.id, d.tile_x, d.tile_y, d.artist_id,
+                  CASE WHEN d.is_hidden = 1 OR d.image_url NOT LIKE 'data:%' THEN d.image_url ELSE NULL END AS image_url,
+                  CASE WHEN d.image_url LIKE 'data:%' THEN (substr(d.image_url, max(1, length(d.image_url) - 36), 12) || length(d.image_url)) ELSE NULL END AS img_ver,
+                  d.is_hidden, d.created_at,
                   COALESCE(a.display_name, 'অজানা শিল্পী') AS artist_name
            FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id
            ORDER BY d.created_at DESC LIMIT 500`,
         )
-        .all<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string; is_hidden: number; created_at: string; artist_name: string }>(),
+        .all<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string | null; img_ver: string | null; is_hidden: number; created_at: string; artist_name: string }>(),
       this.db.prepare("SELECT id, drawing_id, reporter_id, reason, created_at FROM reports ORDER BY created_at DESC LIMIT 500").all<{ id: string; drawing_id: string; reporter_id: string; reason: string; created_at: string }>(),
       this.db
         .prepare(
@@ -1053,7 +1396,10 @@ export class D1WallStore implements WallStore {
           y: d.tile_y,
           artistId: d.artist_id,
           artistName: d.artist_name,
-          imageUrl: d.image_url,
+          imageUrl:
+            Number(d.is_hidden) === 1 && d.image_url
+              ? d.image_url
+              : resolveD1ImageUrl(d.tile_x, d.tile_y, d.id, d.image_url, d.img_ver, this.r2PublicUrl),
           isHidden: Number(d.is_hidden) === 1,
           createdAt: d.created_at,
           reportCount: rep.length,
@@ -1138,6 +1484,7 @@ export class D1WallStore implements WallStore {
     }
 
     if (action === "clear_wall") {
+      await this.ensureCommentsTable();
       const existingDrawings = await this.db
         .prepare("SELECT tile_x, tile_y FROM drawings")
         .all<{ tile_x: number; tile_y: number }>()
@@ -1145,6 +1492,7 @@ export class D1WallStore implements WallStore {
       await this.db.batch([
         this.db.prepare("DELETE FROM reports"),
         this.db.prepare("DELETE FROM reactions"),
+        this.db.prepare("DELETE FROM comments"),
         this.db.prepare("DELETE FROM drawings"),
         this.db.prepare("DELETE FROM tiles"),
         this.db.prepare("UPDATE artists SET last_drew_date = NULL, daily_draw_count = 0"),
@@ -1215,9 +1563,11 @@ export class D1WallStore implements WallStore {
       return { ok: true, action, x: row.tile_x, y: row.tile_y, drawingId: row.id };
     }
 
+    await this.ensureCommentsTable();
     await this.db.batch([
       this.db.prepare("DELETE FROM reports WHERE drawing_id = ?").bind(row.id),
       this.db.prepare("DELETE FROM reactions WHERE drawing_id = ?").bind(row.id),
+      this.db.prepare("DELETE FROM comments WHERE drawing_id = ?").bind(row.id),
       this.db.prepare("DELETE FROM drawings WHERE id = ?").bind(row.id),
       this.db.prepare("DELETE FROM tiles WHERE x = ? AND y = ?").bind(row.tile_x, row.tile_y),
     ]);
@@ -1258,6 +1608,7 @@ export class MemoryWallStore implements WallStore {
   private drawingsById = new Map<string, { x: number; y: number }>();
   private reports = new Map<string, AdminReportEntry[]>();
   private reactions = new Map<string, Map<string, ReactionEmoji>>();
+  private comments = new Map<string, DrawingComment[]>();
   private images = new Map<string, Uint8Array>();
   private rates = new Map<string, { count: number; windowStart: number }>();
   private wallTheme: WallTheme = DEFAULT_WALL_THEME;
@@ -1431,6 +1782,7 @@ export class MemoryWallStore implements WallStore {
           artistName: rec.drawing.artistName,
           title: rec.drawing.title,
           reactions: this.getDrawingReactions(rec.drawing.id),
+          commentCount: (this.comments.get(rec.drawing.id) ?? []).length,
           isHidden: rec.drawing.isHidden,
           createdAt: rec.drawing.createdAt,
         });
@@ -1557,6 +1909,7 @@ export class MemoryWallStore implements WallStore {
       artistName: artist.displayName,
       title: cleanTitle,
       reactions: emptyReactions(),
+      commentCount: 0,
       isHidden: false,
       createdAt: nowIso,
       isNew: true,
@@ -1572,6 +1925,55 @@ export class MemoryWallStore implements WallStore {
       },
       stats: this.computeStats(nowIso),
     };
+  }
+
+  async editTile(
+    artistId: string,
+    drawingId: string,
+    pngBytes: Uint8Array,
+    clientKey: string,
+    now: Date = new Date(),
+    title?: string,
+  ): Promise<{ tile: FilledTile; stats: WallStats }> {
+    this.checkRateLimit(`edit:${artistId}:${clientKey}`, 15, 60 * 1000, now);
+    const { bytes: cleanPng } = validateAndSanitizePng(pngBytes);
+    const cleanTitle = title?.replace(/\s+/g, " ").trim().slice(0, 60) || undefined;
+
+    const coord = this.drawingsById.get(drawingId);
+    const rec = coord ? this.tiles.get(keyOf(coord.x, coord.y)) : undefined;
+    if (!coord || !rec?.drawing) throw new ApiError(404, "ছবিটি পাওয়া যায়নি।", "DRAWING_NOT_FOUND");
+    if (rec.drawing.artistId !== artistId) {
+      throw new ApiError(403, "শুধু নিজের আঁকা ছবিই এডিট করতে পারবে।", "FORBIDDEN");
+    }
+    if (rec.drawing.isHidden) {
+      throw new ApiError(403, "রিপোর্টে লুকানো ছবি এডিট করা যাবে না।", "DRAWING_HIDDEN");
+    }
+
+    const artist = this.artists.get(artistId);
+    const artistName = artist?.displayName ?? rec.drawing.artistName;
+    this.images.set(`${coord.x}_${coord.y}.png`, cleanPng);
+    const imageUrl = buildTileImageUrl(coord.x, coord.y, undefined, crypto.randomUUID().slice(0, 8));
+    rec.drawing.imageUrl = imageUrl;
+    rec.drawing.title = cleanTitle;
+    rec.drawing.artistName = artistName;
+
+    const tile: FilledTile = {
+      id: keyOf(coord.x, coord.y),
+      x: coord.x,
+      y: coord.y,
+      status: "filled",
+      drawingId: rec.drawing.id,
+      artistId: rec.drawing.artistId,
+      imageUrl,
+      artistName,
+      title: cleanTitle,
+      reactions: this.getDrawingReactions(rec.drawing.id),
+      commentCount: (this.comments.get(rec.drawing.id) ?? []).length,
+      isHidden: false,
+      createdAt: rec.drawing.createdAt,
+    };
+
+    return { tile, stats: this.computeStats(now.toISOString()) };
   }
 
   async toggleReaction(
@@ -1605,6 +2007,84 @@ export class MemoryWallStore implements WallStore {
       mine,
       stats: this.computeStats(now.toISOString()),
     };
+  }
+
+  async getComments(drawingId: string): Promise<DrawingComment[]> {
+    const list = this.comments.get(drawingId) ?? [];
+    return list.slice(-80).map((c) => ({
+      ...c,
+      artistName: this.artists.get(c.artistId)?.displayName ?? c.artistName,
+    }));
+  }
+
+  async createComment(
+    artistId: string,
+    drawingId: string,
+    rawBody: string,
+    clientKey: string,
+    now: Date = new Date(),
+  ): Promise<{ x: number; y: number; drawingId: string; comment: DrawingComment; commentCount: number }> {
+    this.checkRateLimit(`comment:${artistId}:${clientKey}`, 15, 60 * 1000, now);
+    const cleanBody = rawBody.replace(/\s+/g, " ").trim().slice(0, MAX_COMMENT_LENGTH);
+    if (!cleanBody) throw new ApiError(400, "আগে মন্তব্য লেখো!", "EMPTY_COMMENT");
+
+    const coord = this.drawingsById.get(drawingId);
+    const rec = coord ? this.tiles.get(keyOf(coord.x, coord.y)) : undefined;
+    if (!coord || !rec?.drawing || rec.drawing.isHidden) throw new ApiError(404, "ছবিটি পাওয়া যায়নি।", "DRAWING_NOT_FOUND");
+    const artist = this.artists.get(artistId);
+    if (!artist) throw new ApiError(401, "অবৈধ শিল্পী টোকেন।", "UNAUTHORIZED");
+
+    const comment: DrawingComment = {
+      id: crypto.randomUUID(),
+      drawingId,
+      artistId,
+      artistName: artist.displayName,
+      body: cleanBody,
+      createdAt: now.toISOString(),
+    };
+    const list = this.comments.get(drawingId) ?? [];
+    list.push(comment);
+    this.comments.set(drawingId, list);
+    return { x: coord.x, y: coord.y, drawingId, comment, commentCount: list.length };
+  }
+
+  async updateComment(
+    artistId: string,
+    commentId: string,
+    rawBody: string,
+  ): Promise<{ drawingId: string; comment: DrawingComment } | null> {
+    const cleanBody = rawBody.replace(/\s+/g, " ").trim().slice(0, MAX_COMMENT_LENGTH);
+    if (!cleanBody) throw new ApiError(400, "আগে মন্তব্য লেখো!", "EMPTY_COMMENT");
+
+    for (const [drawingId, list] of this.comments.entries()) {
+      const target = list.find((c) => c.id === commentId);
+      if (!target) continue;
+      if (target.artistId !== artistId) {
+        throw new ApiError(403, "শুধু নিজের মন্তব্যই এডিট করতে পারবে।", "FORBIDDEN");
+      }
+      target.body = cleanBody;
+      target.artistName = this.artists.get(artistId)?.displayName ?? target.artistName;
+      return { drawingId, comment: { ...target } };
+    }
+    return null;
+  }
+
+  async deleteComment(
+    artistId: string,
+    commentId: string,
+  ): Promise<{ x: number; y: number; drawingId: string; commentId: string; commentCount: number } | null> {
+    for (const [drawingId, list] of this.comments.entries()) {
+      const idx = list.findIndex((c) => c.id === commentId);
+      if (idx === -1) continue;
+      if (list[idx].artistId !== artistId) {
+        throw new ApiError(403, "শুধু নিজের মন্তব্যই মুছতে পারবে।", "FORBIDDEN");
+      }
+      const coord = this.drawingsById.get(drawingId);
+      if (!coord) return null;
+      list.splice(idx, 1);
+      return { x: coord.x, y: coord.y, drawingId, commentId, commentCount: list.length };
+    }
+    return null;
   }
 
   async createReport(artistId: string, drawingId: string, reason: string, clientKey: string, now: Date = new Date()): Promise<{ hidden: boolean; x: number; y: number }> {
@@ -1755,6 +2235,7 @@ export class MemoryWallStore implements WallStore {
       this.images.clear();
       this.reports.clear();
       this.reactions.clear();
+      this.comments.clear();
       for (const artist of this.artists.values()) {
         artist.lastDrewDate = null;
         artist.dailyDrawCount = 0;
@@ -1803,6 +2284,7 @@ export class MemoryWallStore implements WallStore {
 
     this.reports.delete(params.drawingId);
     this.reactions.delete(params.drawingId);
+    this.comments.delete(params.drawingId);
     this.drawingsById.delete(params.drawingId);
     this.tiles.delete(keyOf(coord.x, coord.y));
     this.images.delete(`${coord.x}_${coord.y}.png`);
@@ -2170,6 +2652,20 @@ export async function handleApiRequest(
       return jsonResponse(result, 201);
     }
 
+    if (path === "/api/tiles/edit" && method === "POST") {
+      const artist = await requireArtist(request, store);
+      const body = await readJsonBody(request);
+      const drawingId = typeof body.drawing_id === "string" ? body.drawing_id : "";
+      const title = typeof body.title === "string" ? body.title : undefined;
+      if (!drawingId) throw new ApiError(400, "drawing_id প্রয়োজন।", "MISSING_DRAWING_ID");
+      if (typeof body.image !== "string") throw new ApiError(400, "PNG ছবির ডেটা প্রয়োজন।", "MISSING_IMAGE");
+
+      const pngBytes = decodeBase64Png(body.image);
+      const { tile, stats } = await store.editTile(artist.id, drawingId, pngBytes, clientKey, undefined, title);
+      await broadcastEvent(env, { type: "tile_filled", tile, stats }, waitUntil);
+      return jsonResponse({ ok: true, tile }, 200);
+    }
+
     if (path === "/api/reactions" && method === "POST") {
       const artist = await requireArtist(request, store);
       const body = await readJsonBody(request);
@@ -2180,6 +2676,72 @@ export async function handleApiRequest(
       await broadcastEvent(
         env,
         { type: "tile_reacted", x: outcome.x, y: outcome.y, drawingId: outcome.drawingId, reactions: outcome.reactions, stats: outcome.stats },
+        waitUntil,
+      );
+      return jsonResponse({ ok: true, ...outcome }, 200);
+    }
+
+    if (path === "/api/comments" && method === "GET") {
+      const drawingId = url.searchParams.get("drawing_id")?.trim() ?? "";
+      if (!drawingId) throw new ApiError(400, "drawing_id প্রয়োজন।", "MISSING_DRAWING_ID");
+      const comments = await store.getComments(drawingId);
+      return jsonResponse({ comments }, 200, { "Cache-Control": "no-store" });
+    }
+
+    if (path === "/api/comments" && method === "POST") {
+      const artist = await requireArtist(request, store);
+      const body = await readJsonBody(request);
+      const drawingId = typeof body.drawing_id === "string" ? body.drawing_id : "";
+      const commentBody = typeof body.body === "string" ? body.body : "";
+      if (!drawingId) throw new ApiError(400, "drawing_id প্রয়োজন।", "MISSING_DRAWING_ID");
+      const outcome = await store.createComment(artist.id, drawingId, commentBody, clientKey);
+      await broadcastEvent(
+        env,
+        {
+          type: "tile_commented",
+          x: outcome.x,
+          y: outcome.y,
+          drawingId: outcome.drawingId,
+          comment: outcome.comment,
+          commentCount: outcome.commentCount,
+        },
+        waitUntil,
+      );
+      return jsonResponse({ ok: true, ...outcome }, 201);
+    }
+
+    if (path === "/api/comments" && method === "PATCH") {
+      const artist = await requireArtist(request, store);
+      const body = await readJsonBody(request);
+      const commentId = typeof body.comment_id === "string" ? body.comment_id.trim() : "";
+      const commentBody = typeof body.body === "string" ? body.body : "";
+      if (!commentId) throw new ApiError(400, "comment id প্রয়োজন।", "MISSING_COMMENT_ID");
+      const outcome = await store.updateComment(artist.id, commentId, commentBody);
+      if (!outcome) throw new ApiError(404, "মন্তব্যটি পাওয়া যায়নি।", "COMMENT_NOT_FOUND");
+      await broadcastEvent(
+        env,
+        { type: "comment_updated", drawingId: outcome.drawingId, comment: outcome.comment },
+        waitUntil,
+      );
+      return jsonResponse({ ok: true, ...outcome }, 200);
+    }
+
+    if (path === "/api/comments" && method === "DELETE") {
+      const artist = await requireArtist(request, store);
+      const commentId = url.searchParams.get("id")?.trim() ?? "";
+      if (!commentId) throw new ApiError(400, "comment id প্রয়োজন।", "MISSING_COMMENT_ID");
+      const outcome = await store.deleteComment(artist.id, commentId);
+      if (!outcome) throw new ApiError(404, "মন্তব্যটি পাওয়া যায়নি।", "COMMENT_NOT_FOUND");
+      await broadcastEvent(
+        env,
+        {
+          type: "comment_deleted",
+          x: outcome.x,
+          y: outcome.y,
+          drawingId: outcome.drawingId,
+          commentId: outcome.commentId,
+          commentCount: outcome.commentCount,
+        },
         waitUntil,
       );
       return jsonResponse({ ok: true, ...outcome }, 200);

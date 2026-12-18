@@ -219,6 +219,7 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
   test("Phase 3, 4 & 5: two-browser sync, detail sheet, share link, report, recovery restore & timelapse", async ({
     browser,
   }) => {
+    test.setTimeout(90_000);
     const contextA = await browser.newContext();
     const contextB = await browser.newContext();
     const pageA = await contextA.newPage();
@@ -305,7 +306,34 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await expect(pageB.getByText("বন্ধুদের দেয়াল")).toBeVisible();
     await pageB.getByTestId("react-love").click();
     await expect(pageB.getByTestId("react-love")).toContainText("১");
+    await expect(pageB.getByTestId("comments-section")).toBeVisible();
+    await pageB.getByTestId("comment-input").fill("দারুণ এঁকেছো বন্ধু!");
+    await pageB.getByTestId("comment-submit-btn").click();
+    await expect(pageB.getByTestId("comments-section")).toContainText("দারুণ এঁকেছো বন্ধু!", { timeout: 10_000 });
+    await expect(pageB.getByTestId("comments-section")).toContainText("মন্তব্য (১)");
+    await pageB.getByTestId("edit-comment-btn").click();
+    await pageB.getByTestId("edit-comment-input").fill("দারুণ এঁকেছো প্রিয়!");
+    await pageB.getByTestId("save-comment-edit-btn").click();
+    await expect(pageB.getByTestId("comments-section")).toContainText("দারুণ এঁকেছো প্রিয়!", { timeout: 10_000 });
+    await pageB.getByTestId("delete-comment-btn").click();
+    await expect(pageB.getByTestId("comments-section")).toContainText("মন্তব্য (০)", { timeout: 10_000 });
+    await expect(pageB.getByTestId("edit-tile-btn")).toHaveCount(0);
     await expect(pageB.getByText(/টাইল \(1, 0\)/)).toBeVisible();
+
+    // Owner (pageA) edits own drawing in place while keeping existing reactions
+    await pageA.locator('[data-tile-id="1,0"]').click();
+    await expect(pageA.getByTestId("edit-tile-btn")).toBeVisible({ timeout: 10_000 });
+    await pageA.getByTestId("edit-tile-btn").click();
+    const editStudio = pageA.getByTestId("drawing-studio");
+    await expect(editStudio).toBeVisible({ timeout: 10_000 });
+    await expect(pageA.getByTestId("studio-title-input")).toHaveValue("বন্ধুদের দেয়াল");
+    await pageA.getByTestId("studio-title-input").fill("আপডেটেড দেয়াল");
+    await pageA.getByRole("button", { name: "আপডেট সেভ করো" }).click();
+    await expect(editStudio).toHaveCount(0, { timeout: 10_000 });
+    await pageA.locator('[data-tile-id="1,0"]').click();
+    await expect(pageA.getByText("আপডেটেড দেয়াল")).toBeVisible({ timeout: 10_000 });
+    await expect(pageA.getByTestId("react-love")).toContainText("১");
+    await pageA.keyboard.press("Escape");
     await expect(pageB.getByTestId("tile-native-share-btn")).toBeVisible();
     await pageB.getByRole("button", { name: "কপি করো" }).click();
     await pageB.getByRole("button", { name: "রিপোর্ট করো" }).click();

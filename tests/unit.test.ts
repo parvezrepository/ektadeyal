@@ -625,6 +625,154 @@ describe("Identity, PNG validation, concurrency locking, daily limit & reports",
     expect((reactOutcome.stats.hallOfFame ?? []).some((e) => e.id === soloSub.result.tile.drawingId)).toBe(true);
     expect(reactOutcome.stats.topTile?.x).toBe(20);
 
+    // Drawing comments: create, list, enforce ownership on delete, and clean up on clear_wall
+    const commentRes = await handleApiRequest(
+      new Request("http://test/api/comments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Artist-Token": soloArtist.token },
+        body: JSON.stringify({ drawing_id: soloSub.result.tile.drawingId, body: "অসাধারণ এঁকেছো!" }),
+      }),
+      env,
+      undefined,
+      store,
+    );
+    expect(commentRes.status).toBe(201);
+    const commentData = (await commentRes.json()) as { comment: { id: string; body: string }; commentCount: number };
+    expect(commentData.comment.body).toBe("অসাধারণ এঁকেছো!");
+    expect(commentData.commentCount).toBe(1);
+
+    const listCommentsRes = await handleApiRequest(
+      new Request(`http://test/api/comments?drawing_id=${soloSub.result.tile.drawingId}`),
+      env,
+      undefined,
+      store,
+    );
+    expect(listCommentsRes.status).toBe(200);
+    const listCommentsData = (await listCommentsRes.json()) as { comments: Array<{ id: string }> };
+    expect(listCommentsData.comments).toHaveLength(1);
+
+    const otherArtist = await store.createArtist("অন্য শিল্পী");
+    const forbiddenDel = await handleApiRequest(
+      new Request(`http://test/api/comments?id=${commentData.comment.id}`, {
+        method: "DELETE",
+        headers: { "X-Artist-Token": otherArtist.token },
+      }),
+      env,
+      undefined,
+      store,
+    );
+    expect(forbiddenDel.status).toBe(403);
+
+    const ownDel = await handleApiRequest(
+      new Request(`http://test/api/comments?id=${commentData.comment.id}`, {
+        method: "DELETE",
+        headers: { "X-Artist-Token": soloArtist.token },
+      }),
+      env,
+      undefined,
+      store,
+    );
+    expect(ownDel.status).toBe(200);
+    const afterDelComments = await store.getComments(soloSub.result.tile.drawingId);
+    expect(afterDelComments).toHaveLength(0);
+
+    // Owner can edit own comment via PATCH /api/comments and edit own drawing via POST /api/tiles/edit
+    const editSeedCommentRes = await handleApiRequest(
+      new Request("http://test/api/comments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Artist-Token": soloArtist.token },
+        body: JSON.stringify({ drawing_id: soloSub.result.tile.drawingId, body: "প্রথম মন্তব্য" }),
+      }),
+      env,
+      undefined,
+      store,
+    );
+    expect(editSeedCommentRes.status).toBe(201);
+    const editSeedComment = (await editSeedCommentRes.json()) as { comment: { id: string; body: string } };
+
+    const strangerArtist = (await (
+      await handleApiRequest(new Request("http://test/api/artists", { method: "POST" }), env, undefined, store)
+    ).json()) as { id: string; token: string };
+
+    const strangerPatchComment = await handleApiRequest(
+      new Request("http://test/api/comments", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-Artist-Token": strangerArtist.token },
+        body: JSON.stringify({ comment_id: editSeedComment.comment.id, body: "হ্যাক চেষ্টা" }),
+      }),
+      env,
+      undefined,
+      store,
+    );
+    expect(strangerPatchComment.status).toBe(403);
+
+    const ownerPatchComment = await handleApiRequest(
+      new Request("http://test/api/comments", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-Artist-Token": soloArtist.token },
+        body: JSON.stringify({ comment_id: editSeedComment.comment.id, body: "আপডেটেড মন্তব্য!" }),
+      }),
+      env,
+      undefined,
+      store,
+    );
+    expect(ownerPatchComment.status).toBe(200);
+    const ownerPatchedData = (await ownerPatchComment.json()) as { comment: { id: string; body: string } };
+    expect(ownerPatchedData.comment.body).toBe("আপডেটেড মন্তব্য!");
+
+    await handleApiRequest(
+      new Request("http://test/api/reactions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Artist-Token": strangerArtist.token },
+        body: JSON.stringify({ drawing_id: soloSub.result.tile.drawingId, type: "love" }),
+      }),
+      env,
+      undefined,
+      store,
+    );
+
+    const editPngDataUrl = `data:image/png;base64,${Buffer.from(buildTestPng(512, 512)).toString("base64")}`;
+    const strangerEditTile = await handleApiRequest(
+      new Request("http://test/api/tiles/edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Artist-Token": strangerArtist.token },
+        body: JSON.stringify({ drawing_id: soloSub.result.tile.drawingId, image: editPngDataUrl, title: "অন্যের ছবি" }),
+      }),
+      env,
+      undefined,
+      store,
+    );
+    expect(strangerEditTile.status).toBe(403);
+
+    const ownerEditTile = await handleApiRequest(
+      new Request("http://test/api/tiles/edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Artist-Token": soloArtist.token },
+        body: JSON.stringify({ drawing_id: soloSub.result.tile.drawingId, image: editPngDataUrl, title: "আপডেটেড টাইটেল" }),
+      }),
+      env,
+      undefined,
+      store,
+    );
+    expect(ownerEditTile.status).toBe(200);
+    const editedTileData = (await ownerEditTile.json()) as {
+      tile: { title: string; reactions: { love: number } };
+    };
+    expect(editedTileData.tile.title).toBe("আপডেটেড টাইটেল");
+    expect(editedTileData.tile.reactions.love).toBe(1);
+    const meAfterEdit = (await (
+      await handleApiRequest(
+        new Request("http://test/api/artists/me", { headers: { "X-Artist-Token": soloArtist.token } }),
+        env,
+        undefined,
+        store,
+      )
+    ).json()) as { dailyDrawCount: number };
+    expect(meAfterEdit.dailyDrawCount).toBe(soloSub.result.dailyDrawCount);
+    const preservedComments = await store.getComments(soloSub.result.tile.drawingId);
+    expect(preservedComments).toHaveLength(1);
+    expect(preservedComments[0].body).toBe("আপডেটেড মন্তব্য!");
+
     await store.adminModerate("set_theme", { theme: "bamboo" });
     const tlAfterTheme = await store.getTimelapse();
     expect(tlAfterTheme.theme).toBe("bamboo");
