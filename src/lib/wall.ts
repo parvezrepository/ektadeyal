@@ -380,6 +380,7 @@ export interface TimelapseResponse {
 
 export type WallRealtimeEvent =
   | { type: "connected"; clients: number; avatars?: AvatarState[] }
+  | { type: "presence_count"; clients: number }
   | { type: "tile_locked"; x: number; y: number; lockedBy: string; lockExpiresAt: string }
   | { type: "tile_unlocked"; x: number; y: number }
   | { type: "tile_preview"; x: number; y: number; image: string; artistId?: string }

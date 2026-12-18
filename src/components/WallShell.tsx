@@ -1051,6 +1051,7 @@ export function WallShell() {
   const [pollRevision, setPollRevision] = useState(0);
   const [wsAvailable, setWsAvailable] = useState<boolean | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
+  const [onlineCount, setOnlineCount] = useState<number>(1);
   const [hasVisibleLocked, setHasVisibleLocked] = useState(false);
 
   const [is3dMode, setIs3dMode] = useState(false);
@@ -1257,6 +1258,9 @@ export function WallShell() {
   const applyRealtimeEvent = useCallback(
     (ev: WallRealtimeEvent) => {
       if (ev.type === "connected") {
+        if (typeof ev.clients === "number" && Number.isFinite(ev.clients)) {
+          setOnlineCount(Math.max(1, Math.round(ev.clients)));
+        }
         if (Array.isArray(ev.avatars)) {
           const myId = identityRef.current?.id ?? guestAvatarIdRef.current;
           const nextMap: Record<string, AvatarState> = {};
@@ -1264,6 +1268,10 @@ export function WallShell() {
             if (av.id && av.id !== myId) nextMap[av.id] = normalizeRemoteAvatar(av);
           }
           setRemoteAvatars(nextMap);
+        }
+      } else if (ev.type === "presence_count") {
+        if (typeof ev.clients === "number" && Number.isFinite(ev.clients)) {
+          setOnlineCount(Math.max(1, Math.round(ev.clients)));
         }
       } else if (ev.type === "avatar_state") {
         const myId = identityRef.current?.id ?? guestAvatarIdRef.current;
@@ -2651,6 +2659,25 @@ export function WallShell() {
                 একটা দেয়াল
               </h1>
             </div>
+
+            <span
+              data-testid="online-count-badge"
+              title={`এখন ${toBanglaDigits(onlineCount)} জন অনলাইনে দেখছে`}
+              aria-label={`এখন ${toBanglaDigits(onlineCount)} জন অনলাইনে দেখছে`}
+              className="inline-flex items-center gap-1 rounded-full border-[1.5px] border-[#1F2430] bg-[#E6F7F5] px-2 py-0.5 text-[11px] font-bold text-[#0E9594] sm:px-2.5 sm:py-0.5 sm:text-xs"
+            >
+              <span aria-hidden="true" className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#10B981]" />
+              <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" className="h-3.5 w-3.5 shrink-0">
+                <path
+                  d="M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5Z"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinejoin="round"
+                />
+                <circle cx="10" cy="10" r="2.2" fill="currentColor" />
+              </svg>
+              <span className="tabular-nums">{toBanglaDigits(onlineCount)}</span>
+            </span>
 
             <span
               data-testid="daily-status-pill"

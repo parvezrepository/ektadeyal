@@ -2483,6 +2483,7 @@ export async function handleApiRequest(
               clearInterval(pingId);
               pingId = null;
             }
+            publishLocalEvent({ type: "presence_count", clients: subs.size });
             try {
               controller.close();
             } catch {}
@@ -2496,6 +2497,7 @@ export async function handleApiRequest(
               avatars: getEphemeralAvatars(),
             })}\n\n`,
           );
+          publishLocalEvent({ type: "presence_count", clients: subs.size });
           pingId = setInterval(() => sendChunk(": ping\n\n"), 20_000);
           request.signal?.addEventListener?.("abort", cleanup, { once: true });
         },

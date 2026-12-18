@@ -23,6 +23,7 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await expect(page.getByText(/google|sign in|log in/i)).toHaveCount(0);
     await expect(page.getByText("আজ আঁকা বাকি")).toBeVisible();
     await expect(page.getByRole("button", { name: /কেন্দ্রে ফিরো/ })).toBeVisible();
+    await expect(page.getByTestId("online-count-badge")).toContainText("১", { timeout: 8_000 });
 
     // First-visitor light guide + skip & sound mute toggle (default muted)
     const guide = page.getByTestId("first-visitor-guide");
@@ -238,6 +239,10 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await pageB.goto("/?x=0&y=0");
     await waitForWallReady(pageA);
     await waitForWallReady(pageB);
+
+    // Live online badge tracks concurrent visitors across two browsers
+    await expect(pageA.getByTestId("online-count-badge")).toContainText("২", { timeout: 8_000 });
+    await expect(pageB.getByTestId("online-count-badge")).toContainText("২", { timeout: 8_000 });
 
     // Realtime multiplayer characters & 10s live speech bubble sync across two browsers without reload
     await pageA.getByTestId("toggle-avatar-btn").click();

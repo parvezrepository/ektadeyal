@@ -588,11 +588,14 @@ describe("Identity, PNG validation, concurrency locking, daily limit & reports",
     expect(clustered.find((c) => c.avatar.x < 100)?.clusterCount).toBe(2);
     expect(clustered.filter((c) => c.showChat)).toHaveLength(1);
 
-    // Local SSE realtime stream (/api/events) opens cleanly when DO WebSocket is unavailable
+    // Local SSE realtime stream (/api/events) opens cleanly and sends initial online count when DO WebSocket is unavailable
     const controller = new AbortController();
     const sseRes = await handleApiRequest(new Request("http://test/api/events", { signal: controller.signal }), {}, undefined, store);
     expect(sseRes.status).toBe(200);
     expect(sseRes.headers.get("Content-Type")).toContain("text/event-stream");
+    const firstChunk = await sseRes.body?.getReader().read();
+    const decodedSse = firstChunk?.value ? new TextDecoder().decode(firstChunk.value) : "";
+    expect(decodedSse).toContain('"type":"connected","clients":1');
     controller.abort();
 
     // Realistic wall themes (terracotta, marble, wood, sandstone, slate, mosaic, bamboo) are valid and generate textured backgrounds

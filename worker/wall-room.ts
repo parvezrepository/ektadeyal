@@ -39,6 +39,7 @@ interface WallEventRecord {
   artistId?: string;
   lockedBy?: string;
   lockExpiresAt?: string;
+  clients?: number;
   id?: string;
   avatar?: AvatarRecord;
 }
@@ -245,6 +246,13 @@ export class WallRoom extends DurableObject<WorkerEnv> {
       } else {
         this.pendingEvents.push(event);
       }
+    } else if (event.type === "presence_count") {
+      const idx = this.pendingEvents.findIndex((e) => e.type === "presence_count");
+      if (idx >= 0) {
+        this.pendingEvents[idx] = event;
+      } else {
+        this.pendingEvents.push(event);
+      }
     } else {
       this.pendingEvents.push(event);
     }
@@ -292,11 +300,12 @@ export class WallRoom extends DurableObject<WorkerEnv> {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
       this.ctx.acceptWebSocket(server);
+      const clientCount = Math.max(1, this.ctx.getWebSockets().length);
       try {
         server.send(
           JSON.stringify({
             type: "connected",
-            clients: this.ctx.getWebSockets().length,
+            clients: clientCount,
             avatars: this.collectFreshAvatars(),
           }),
         );
@@ -307,6 +316,7 @@ export class WallRoom extends DurableObject<WorkerEnv> {
       } catch {
         // Ignore transient initial send error
       }
+      this.queueEvent({ type: "presence_count", clients: clientCount });
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -407,6 +417,8 @@ export class WallRoom extends DurableObject<WorkerEnv> {
       this.socketAvatarIds.delete(ws);
       this.queueEvent({ type: "avatar_leave", id: avatarId });
     }
+    const remaining = Math.max(0, this.ctx.getWebSockets().filter((s) => s !== ws).length);
+    this.queueEvent({ type: "presence_count", clients: remaining });
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
