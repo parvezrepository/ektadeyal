@@ -117,12 +117,28 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     );
     expect(overflow).toBeLessThanOrEqual(2);
 
-    // Verify mobile chat/name inputs stay >= 16px so mobile browsers never auto-zoom on keyboard focus
+    // Verify mobile chat bar stacks above bottom controls with zero overlap, stays >= 16px, and enters compact keyboard mode
     await page.getByTestId("toggle-avatar-btn").click();
-    const chatFontSize = await page
-      .getByTestId("avatar-chat-input")
-      .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+    const controlBarBox = (await page.getByTestId("avatar-control-bar").boundingBox())!;
+    const bottomAsideBox = (await page.getByLabel("দেয়াল তথ্য ও নিয়ন্ত্রণ").boundingBox())!;
+    expect(controlBarBox.y + controlBarBox.height).toBeLessThanOrEqual(bottomAsideBox.y + 2);
+
+    await page.getByTestId("toggle-name-edit-btn").click();
+    await expect(page.getByTestId("avatar-name-input")).toBeVisible();
+    await page.getByTestId("toggle-name-edit-btn").click();
+
+    const chatInput = page.getByTestId("avatar-chat-input");
+    const chatFontSize = await chatInput.evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
     expect(chatFontSize).toBeGreaterThanOrEqual(16);
+
+    await chatInput.focus();
+    await expect(page.getByTestId("close-chat-keyboard-btn")).toBeVisible();
+    await expect(page.getByLabel("দেয়াল তথ্য ও নিয়ন্ত্রণ")).toBeHidden();
+    await chatInput.fill("মোবাইল থেকে দারুণ আড্ডা চলছে বন্ধুদের সাথে!");
+    await page.getByTestId("avatar-chat-send").click();
+    await expect(page.getByTestId("my-chat-bubble")).toContainText("মোবাইল থেকে দারুণ আড্ডা চলছে বন্ধুদের সাথে!");
+    await page.getByTestId("close-chat-keyboard-btn").click();
+    await expect(page.getByLabel("দেয়াল তথ্য ও নিয়ন্ত্রণ")).toBeVisible();
     await page.getByTestId("toggle-avatar-btn").click();
 
     const originInvite = page.getByTestId("origin-invite-btn");

@@ -194,7 +194,7 @@ function PencilAvatarView({
       {activeChat ? (
         <div
           data-testid={isSelf ? "my-chat-bubble" : "other-chat-bubble"}
-          className="relative mb-1 max-w-[185px] truncate rounded-xl border-2 border-[#1F2430] bg-[#FFFDF8] px-2.5 py-1 text-[11px] font-bold text-[#1F2430] shadow-[3px_3px_0_#1F2430]"
+          className="relative mb-1 max-w-[205px] whitespace-normal break-words rounded-xl border-2 border-[#1F2430] bg-[#FFFDF8] px-2.5 py-1 text-center text-[11px] font-bold leading-snug text-[#1F2430] shadow-[3px_3px_0_#1F2430]"
         >
           {activeChat}
           <span
@@ -1059,6 +1059,10 @@ export function WallShell() {
   const [hideOtherAvatars, setHideOtherAvatars] = useState(false);
   const [showAvatarControls, setShowAvatarControls] = useState(false);
   const [mobileSprint, setMobileSprint] = useState(false);
+  const [showMobileNameEdit, setShowMobileNameEdit] = useState(false);
+  const [chatInputFocused, setChatInputFocused] = useState(false);
+  const [keyboardInset, setKeyboardInset] = useState(0);
+  const [isCompactViewport, setIsCompactViewport] = useState(false);
   const [showHallOfFame, setShowHallOfFame] = useState(false);
   const [liveCommentPatch, setLiveCommentPatch] = useState<LiveCommentPatch | null>(null);
   const [onboardingStep, setOnboardingStep] = useState<number | null>(null);
@@ -1076,6 +1080,8 @@ export function WallShell() {
   const myAvatarRef = useRef<AvatarState | null>(null);
   myAvatarRef.current = myAvatar;
   const guestAvatarIdRef = useRef<string>("");
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const keyboardPanTimerRef = useRef<number | null>(null);
   const lastAvatarNetSentRef = useRef<number>(0);
   const avatarWaveTimerRef = useRef<number | null>(null);
   const avatarChatTimerRef = useRef<number | null>(null);
@@ -1903,8 +1909,54 @@ export function WallShell() {
       if (rafMoveRef.current !== null) window.cancelAnimationFrame(rafMoveRef.current);
       if (avatarWaveTimerRef.current !== null) window.clearTimeout(avatarWaveTimerRef.current);
       if (avatarChatTimerRef.current !== null) window.clearTimeout(avatarChatTimerRef.current);
+      if (keyboardPanTimerRef.current !== null) window.clearTimeout(keyboardPanTimerRef.current);
     };
   }, [studioCoord, selectedTile, showRecoveryModal, showRulesModal, showHallOfFame, ensureMoveLoop]);
+
+  // Track compact screen & soft keyboard height via visualViewport so mobile chat stays visible above the keyboard
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncViewportMetrics = () => {
+      setIsCompactViewport(window.innerWidth < 640);
+      const vv = window.visualViewport;
+      if (vv) {
+        const inset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+        setKeyboardInset(inset > 80 ? inset : 0);
+      } else {
+        setKeyboardInset(0);
+      }
+    };
+    syncViewportMetrics();
+    window.addEventListener("resize", syncViewportMetrics);
+    window.visualViewport?.addEventListener("resize", syncViewportMetrics);
+    window.visualViewport?.addEventListener("scroll", syncViewportMetrics);
+    return () => {
+      window.removeEventListener("resize", syncViewportMetrics);
+      window.visualViewport?.removeEventListener("resize", syncViewportMetrics);
+      window.visualViewport?.removeEventListener("scroll", syncViewportMetrics);
+    };
+  }, []);
+
+  const focusAvatarForMobileKeyboard = useCallback(() => {
+    const cur = myAvatarRef.current;
+    if (!cur || typeof window === "undefined" || window.innerWidth >= 640) return;
+    if (keyboardPanTimerRef.current !== null) window.clearTimeout(keyboardPanTimerRef.current);
+    keyboardPanTimerRef.current = window.setTimeout(() => {
+      keyboardPanTimerRef.current = null;
+      const latest = myAvatarRef.current;
+      if (!latest) return;
+      const vvHeight = window.visualViewport?.height ?? window.innerHeight;
+      const clearTop = 58;
+      const clearBottom = Math.max(clearTop + 90, vvHeight - 108);
+      const targetScreenY = (clearTop + clearBottom) / 2;
+      const offsetYFromCenter = targetScreenY - window.innerHeight / 2;
+      setCamera((prev) => ({
+        ...prev,
+        panX: -latest.x * prev.zoom,
+        panY: -latest.y * prev.zoom + offsetYFromCenter,
+      }));
+    }, 180);
+  }, []);
 
   const hasActiveAvatarsOrChat = useMemo(() => {
     if (showPencil) return true;
@@ -2639,6 +2691,7 @@ export function WallShell() {
   const zoomPercent = Math.round(camera.zoom * 100);
   const canZoomOut = camera.zoom > MIN_ZOOM + 0.001;
   const canZoomIn = camera.zoom < MAX_ZOOM - 0.001;
+  const mobileKeyboardOpen = Boolean(showAvatarControls && showPencil && isCompactViewport && (chatInputFocused || keyboardInset > 100));
 
   return (
     <main data-wall-theme={wallTheme} className="relative h-dvh w-screen overflow-hidden text-[#1F2430]">
@@ -2681,7 +2734,7 @@ export function WallShell() {
 
             <span
               data-testid="daily-status-pill"
-              className={`inline-flex items-center gap-1 rounded-full border-[1.5px] border-[#1F2430] px-2 py-0.5 text-[11px] font-semibold sm:gap-1.5 sm:px-3 sm:py-1 sm:text-xs ${
+              className={`${mobileKeyboardOpen ? "hidden sm:inline-flex" : "inline-flex"} items-center gap-1 rounded-full border-[1.5px] border-[#1F2430] px-2 py-0.5 text-[11px] font-semibold sm:gap-1.5 sm:px-3 sm:py-1 sm:text-xs ${
                 drewToday ? "bg-[#0E9594]/15 text-[#1F2430]" : "bg-[#FFC53D]/45 text-[#1F2430]"
               }`}
             >
@@ -2699,7 +2752,7 @@ export function WallShell() {
             </span>
           </div>
 
-          <nav aria-label="দেয়াল মেনু" className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <nav aria-label="দেয়াল মেনু" className={`${mobileKeyboardOpen ? "hidden sm:flex" : "flex"} flex-wrap items-center gap-1.5 sm:gap-2`}>
             <button
               type="button"
               data-testid="toggle-3d-btn"
@@ -2794,7 +2847,7 @@ export function WallShell() {
         </div>
 
         {dailyPrompt ? (
-          <div className="pointer-events-none mt-2 flex justify-center">
+          <div className={`pointer-events-none mt-2 justify-center ${mobileKeyboardOpen ? "hidden sm:flex" : "flex"}`}>
             <button
               type="button"
               data-testid="daily-prompt-banner"
@@ -2834,12 +2887,16 @@ export function WallShell() {
         chatClock={chatClock}
       />
 
+      <div
+        style={{ bottom: keyboardInset > 0 ? `${keyboardInset}px` : undefined }}
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col gap-1.5 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:gap-2 sm:p-4"
+      >
       {showAvatarControls && showPencil ? (
         <div
           data-testid="avatar-control-bar"
-          className="pointer-events-auto fixed bottom-24 left-1/2 z-20 flex w-[min(96vw,740px)] -translate-x-1/2 flex-col gap-1.5 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 px-2.5 py-2 shadow-[4px_4px_0_#1F2430] backdrop-blur-xs sm:bottom-20 sm:gap-2 sm:px-3 sm:py-2.5"
+          className="pointer-events-auto mx-auto flex w-full max-w-[740px] flex-col gap-1.5 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 px-2.5 py-2 shadow-[4px_4px_0_#1F2430] backdrop-blur-xs sm:gap-2 sm:px-3 sm:py-2.5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+          <div className={`${mobileKeyboardOpen ? "hidden sm:flex" : "flex"} flex-wrap items-center justify-between gap-1.5 sm:gap-2`}>
             <div className="flex items-center gap-1 text-xs font-bold">
               {(
                 [
@@ -2866,7 +2923,7 @@ export function WallShell() {
                   onPointerCancel={() => {
                     dpadDirRef.current = { dx: 0, dy: 0 };
                   }}
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-xl border border-[#1F2430] bg-[#FFF7E8] text-sm font-bold active:bg-[#FFC53D] sm:h-8 sm:w-8"
+                  className="flex h-9 w-9 touch-none select-none cursor-pointer items-center justify-center rounded-xl border border-[#1F2430] bg-[#FFF7E8] text-sm font-bold active:bg-[#FFC53D] sm:h-8 sm:w-8"
                 >
                   {btn.label}
                 </button>
@@ -2878,7 +2935,7 @@ export function WallShell() {
               data-testid="avatar-sprint-toggle"
               aria-pressed={mobileSprint}
               onClick={() => setMobileSprint((v) => !v)}
-              className={`cursor-pointer rounded-xl border border-[#1F2430] px-2.5 py-1 text-xs font-bold ${
+              className={`cursor-pointer rounded-xl border border-[#1F2430] px-2.5 py-1.5 text-xs font-bold sm:py-1 ${
                 mobileSprint ? "bg-[#FF6B4A] text-white" : "bg-[#FFF7E8] text-[#1F2430]"
               }`}
             >
@@ -2892,7 +2949,7 @@ export function WallShell() {
                   type="button"
                   aria-label={`ইমোজি ${em}`}
                   onClick={() => sendAvatarWave(em)}
-                  className="h-7 w-7 cursor-pointer rounded-lg border border-[#1F2430]/25 bg-[#FFF7E8] text-sm hover:scale-110"
+                  className="h-8 w-8 cursor-pointer rounded-lg border border-[#1F2430]/25 bg-[#FFF7E8] text-sm hover:scale-110 sm:h-7 sm:w-7"
                 >
                   {em}
                 </button>
@@ -2916,6 +2973,18 @@ export function WallShell() {
 
             <button
               type="button"
+              data-testid="toggle-name-edit-btn"
+              aria-expanded={showMobileNameEdit}
+              onClick={() => setShowMobileNameEdit((v) => !v)}
+              className={`cursor-pointer rounded-xl border border-[#1F2430] px-2 py-1 text-[11px] font-bold sm:hidden ${
+                showMobileNameEdit ? "bg-[#FFC53D] text-[#1F2430]" : "bg-[#FFF7E8] text-[#1F2430]"
+              }`}
+            >
+              ✏️ নাম
+            </button>
+
+            <button
+              type="button"
               data-testid="toggle-focus-mode-btn"
               aria-pressed={hideOtherAvatars}
               onClick={() => setHideOtherAvatars((v) => !v)}
@@ -2931,6 +3000,7 @@ export function WallShell() {
               onClick={() => {
                 setShowPencil(false);
                 setShowAvatarControls(false);
+                setChatInputFocused(false);
                 if (myAvatarRef.current) sendAvatarLeave(myAvatarRef.current.id);
               }}
               className="cursor-pointer text-[11px] font-bold text-[#1F2430]/60 underline"
@@ -2939,7 +3009,29 @@ export function WallShell() {
             </button>
           </div>
 
-          <div className={`flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#0E9594] ${nearbyCount > 0 ? "flex" : "hidden sm:flex"}`}>
+          {mobileKeyboardOpen ? (
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#0E9594] sm:hidden">
+              <span>
+                {nearbyCount > 0
+                  ? `👥 আশেপাশে ${toBanglaDigits(nearbyCount)} জন`
+                  : "💬 সরাসরি মেসেজ লেখো"}
+              </span>
+              <button
+                type="button"
+                data-testid="close-chat-keyboard-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setChatInputFocused(false);
+                  chatInputRef.current?.blur();
+                }}
+                className="cursor-pointer rounded-lg border border-[#1F2430]/40 bg-[#FFF7E8] px-2 py-0.5 text-[11px] font-bold text-[#1F2430]"
+              >
+                ✕ কীবোর্ড বন্ধ
+              </button>
+            </div>
+          ) : null}
+
+          <div className={`flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#0E9594] ${!mobileKeyboardOpen && nearbyCount > 0 ? "flex" : "hidden sm:flex"}`}>
             <span>
               {nearbyCount > 0
                 ? `👥 আশেপাশে ${toBanglaDigits(nearbyCount)} জন আছে — কথা বলতে নিচে লিখো!`
@@ -2947,28 +3039,36 @@ export function WallShell() {
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 border-t border-[#1F2430]/12 pt-2">
+          <div className={`flex flex-wrap items-center gap-2 ${mobileKeyboardOpen ? "" : "border-t border-[#1F2430]/12 pt-2"}`}>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 sendAvatarChat(chatDraft);
+                if (isCompactViewport) focusAvatarForMobileKeyboard();
               }}
               className="flex min-w-[200px] flex-1 items-center gap-1.5"
             >
               <input
+                ref={chatInputRef}
                 type="text"
                 maxLength={MAX_CHAT_LENGTH}
                 data-testid="avatar-chat-input"
                 value={chatDraft}
                 onChange={(e) => setChatDraft(e.target.value)}
+                onFocus={() => {
+                  setChatInputFocused(true);
+                  focusAvatarForMobileKeyboard();
+                }}
+                onBlur={() => setChatInputFocused(false)}
                 placeholder="💬 মেসেজ পাঠাও (১০ সেকেন্ড থাকবে)…"
-                className="min-w-0 flex-1 rounded-xl border border-[#1F2430]/40 bg-[#FFF7E8] px-2.5 py-1 text-base font-semibold focus:outline-none focus:ring-2 focus:ring-[#0E9594] sm:text-xs"
+                className="min-w-0 flex-1 rounded-xl border border-[#1F2430]/40 bg-[#FFF7E8] px-2.5 py-1.5 text-base font-semibold focus:outline-none focus:ring-2 focus:ring-[#0E9594] sm:py-1 sm:text-xs"
               />
               <button
                 type="submit"
                 data-testid="avatar-chat-send"
                 disabled={!chatDraft.trim()}
-                className="cursor-pointer rounded-xl border border-[#1F2430] bg-[#FF6B4A] px-2.5 py-1 text-xs font-bold text-white disabled:opacity-45"
+                onMouseDown={(e) => e.preventDefault()}
+                className="cursor-pointer rounded-xl border border-[#1F2430] bg-[#FF6B4A] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-45 sm:px-2.5 sm:py-1"
               >
                 {lastChatSentAt > 0 && chatClock - lastChatSentAt < CHAT_COOLDOWN_MS
                   ? `${toBanglaDigits(Math.ceil((CHAT_COOLDOWN_MS - (chatClock - lastChatSentAt)) / 1000))}s`
@@ -2980,8 +3080,9 @@ export function WallShell() {
               onSubmit={(e) => {
                 e.preventDefault();
                 void handleSaveCharacterName(avatarNameDraft);
+                setShowMobileNameEdit(false);
               }}
-              className="flex items-center gap-1.5"
+              className={`${showMobileNameEdit && !mobileKeyboardOpen ? "flex w-full sm:w-auto" : "hidden sm:flex"} items-center gap-1.5`}
             >
               <input
                 type="text"
@@ -2990,7 +3091,7 @@ export function WallShell() {
                 value={avatarNameDraft}
                 onChange={(e) => setAvatarNameDraft(e.target.value)}
                 placeholder={myAvatar?.name ? `নাম: ${myAvatar.name}` : "তোমার নাম…"}
-                className="w-32 rounded-xl border border-[#1F2430]/40 bg-[#FFF7E8] px-2.5 py-1 text-base font-semibold focus:outline-none focus:ring-2 focus:ring-[#0E9594] sm:w-36 sm:text-xs"
+                className="min-w-0 flex-1 rounded-xl border border-[#1F2430]/40 bg-[#FFF7E8] px-2.5 py-1 text-base font-semibold focus:outline-none focus:ring-2 focus:ring-[#0E9594] sm:w-36 sm:flex-none sm:text-xs"
               />
               <button
                 type="submit"
@@ -3005,7 +3106,7 @@ export function WallShell() {
         </div>
       ) : null}
 
-      <aside aria-label="দেয়াল তথ্য ও নিয়ন্ত্রণ" className="pointer-events-none fixed inset-x-0 bottom-0 z-20 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4">
+      <aside aria-label="দেয়াল তথ্য ও নিয়ন্ত্রণ" className={`${mobileKeyboardOpen ? "hidden sm:block" : "block"} pointer-events-none`}>
         <div className="mx-auto flex max-w-5xl flex-wrap items-end justify-between gap-2">
           <div className="pointer-events-auto flex flex-wrap items-center gap-2">
             <div
@@ -3135,6 +3236,7 @@ export function WallShell() {
           </div>
         </div>
       </aside>
+      </div>
 
       {toastMessage ? (
         <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-24 z-30 flex justify-center px-4 sm:top-20">
@@ -3145,6 +3247,7 @@ export function WallShell() {
       ) : null}
 
       {onboardingStep !== null &&
+      !showAvatarControls &&
       !studioCoord &&
       !editingTile &&
       !selectedTile &&
