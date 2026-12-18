@@ -130,6 +130,27 @@ describe("Wall viewport, flat pitch, cache & Dhaka date", () => {
     expect(cache.getTile(-1, 0)).toBeUndefined();
     expect(cache.getTile(0, 1)).toBeUndefined();
     expect(cache.getTile(0, -1)).toBeUndefined();
+
+    // Realtime WS lock received while a viewport HTTP fetch was in flight is preserved across stale mergeResponse
+    const staleReqStartedAt = Date.now() - 50;
+    cache.upsertTile({
+      id: "2,0",
+      x: 2,
+      y: 0,
+      status: "locked",
+      lockedBy: "artist-live",
+      lockExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+    });
+    cache.mergeResponse(
+      bounds,
+      {
+        bounds,
+        tiles: [],
+        stats: { totalFilledTiles: 1, totalFrontierTiles: 0, totalLockedTiles: 0, totalArtists: 1 },
+      },
+      staleReqStartedAt,
+    );
+    expect(cache.getTile(2, 0)?.status).toBe("locked");
   });
 
   it("formats Asia/Dhaka date accurately across UTC midnight", () => {

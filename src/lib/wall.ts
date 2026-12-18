@@ -382,7 +382,7 @@ export type WallRealtimeEvent =
   | { type: "connected"; clients: number; avatars?: AvatarState[] }
   | { type: "tile_locked"; x: number; y: number; lockedBy: string; lockExpiresAt: string }
   | { type: "tile_unlocked"; x: number; y: number }
-  | { type: "tile_preview"; x: number; y: number; image: string }
+  | { type: "tile_preview"; x: number; y: number; image: string; artistId?: string }
   | { type: "tile_filled"; tile: FilledTile; stats?: WallStats }
   | { type: "tile_hidden"; x: number; y: number; drawingId: string }
   | { type: "tile_reacted"; x: number; y: number; drawingId: string; reactions: ReactionCounts; stats?: WallStats }
@@ -894,6 +894,7 @@ export function parseCenterCoords(
 
 export class TileCache {
   private tiles = new Map<string, Tile>();
+  private tileTouchTimes = new Map<string, number>();
   private fetchedBounds: TilesQueryBounds[] = [];
   private _stats: WallStats | null = null;
 
@@ -913,13 +914,26 @@ export class TileCache {
     return bounds;
   }
 
-  mergeResponse(requestedBounds: TilesQueryBounds, response: TilesApiResponse): void {
+  mergeResponse(requestedBounds: TilesQueryBounds, response: TilesApiResponse, requestStartedAt = 0): void {
     const incomingKeys = new Set<string>();
     for (const tile of response.tiles) {
       const key = `${tile.x},${tile.y}`;
       incomingKeys.add(key);
+      const existing = this.tiles.get(key);
+      const touchedAfterRequest = requestStartedAt > 0 && (this.tileTouchTimes.get(key) ?? 0) > requestStartedAt;
+      if (touchedAfterRequest && existing) {
+        if (existing.status === "filled" && tile.status !== "filled") {
+          continue;
+        }
+        if (existing.status === "locked" && tile.status === "locked") {
+          this.tiles.set(key, {
+            ...tile,
+            previewImage: existing.previewImage ?? tile.previewImage,
+          });
+          continue;
+        }
+      }
       if (tile.status === "locked" && !tile.previewImage) {
-        const existing = this.tiles.get(key);
         if (existing?.status === "locked" && existing.previewImage) {
           this.tiles.set(key, { ...tile, previewImage: existing.previewImage });
           continue;
@@ -936,6 +950,10 @@ export class TileCache {
         tile.y <= requestedBounds.maxY &&
         !incomingKeys.has(key)
       ) {
+        // Keep tiles locked/filled via WebSocket while an older viewport HTTP fetch was in flight
+        if (requestStartedAt > 0 && (this.tileTouchTimes.get(key) ?? 0) > requestStartedAt) {
+          continue;
+        }
         this.tiles.delete(key);
       }
     }
@@ -961,6 +979,7 @@ export class TileCache {
 
   upsertTile(tile: Tile): void {
     const key = `${tile.x},${tile.y}`;
+    this.tileTouchTimes.set(key, Date.now());
     if (tile.status === "locked" && !tile.previewImage) {
       const existing = this.tiles.get(key);
       if (existing?.status === "locked" && existing.previewImage) {
@@ -975,6 +994,7 @@ export class TileCache {
     const key = `${x},${y}`;
     const existing = this.tiles.get(key);
     if (existing?.status === "filled") return;
+    this.tileTouchTimes.set(key, Date.now());
     if (existing?.status === "locked") {
       this.tiles.set(key, { ...existing, previewImage: image });
     } else {
@@ -983,7 +1003,9 @@ export class TileCache {
   }
 
   removeTile(x: number, y: number): void {
-    this.tiles.delete(`${x},${y}`);
+    const key = `${x},${y}`;
+    this.tileTouchTimes.set(key, Date.now());
+    this.tiles.delete(key);
   }
 
   markTileHidden(x: number, y: number): void {
@@ -1066,6 +1088,7 @@ export class TileCache {
 
   clear(): void {
     this.tiles.clear();
+    this.tileTouchTimes.clear();
     this.fetchedBounds = [];
     this._stats = null;
   }

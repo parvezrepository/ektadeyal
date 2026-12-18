@@ -349,13 +349,13 @@ export function TileDetailSheet({
         onClick={(event) => event.stopPropagation()}
         className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-2xl border-2 border-[#1F2430] bg-[#FFFDF8] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-[6px_6px_0_#1F2430] sm:rounded-2xl sm:p-5"
       >
-        <div aria-hidden="true" className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[#1F2430]/20 sm:hidden" />
-        <div className="mb-4 flex items-start justify-between gap-3">
+        <div aria-hidden="true" className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-[#1F2430]/20 sm:hidden" />
+        <div className="mb-3 flex items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-[#0E9594]">
               টাইল ({tile.x}, {tile.y})
             </p>
-            <h2 id="tile-detail-heading" className="font-heading text-xl font-bold text-[#1F2430]">
+            <h2 id="tile-detail-heading" className="font-heading text-lg font-bold text-[#1F2430] sm:text-xl">
               {tile.title ?? "দেয়ালের ছবি"}
             </h2>
           </div>
@@ -369,9 +369,9 @@ export function TileDetailSheet({
           </button>
         </div>
 
-        <div className="mb-4 flex justify-center rounded-2xl border-2 border-[#1F2430] bg-[#FFF7E8] p-4">
+        <div className="mb-2.5 flex justify-center rounded-2xl border-2 border-[#1F2430] bg-[#FFF7E8] p-2 sm:p-2.5">
           {tile.isHidden ? (
-            <div className="flex h-48 w-48 flex-col items-center justify-center rounded-xl border-2 border-[#1F2430] bg-[#F3EFE6] p-4 text-center sm:h-56 sm:w-56">
+            <div className="flex h-36 w-36 flex-col items-center justify-center rounded-xl border-2 border-[#1F2430] bg-[#F3EFE6] p-3 text-center sm:h-40 sm:w-40">
               <span className="text-3xl">🙈</span>
               <p className="mt-2 text-xs font-bold text-[#1F2430]/75">
                 কমিউনিটি রিপোর্টের কারণে এই ছবিটি লুকানো হয়েছে।
@@ -385,33 +385,33 @@ export function TileDetailSheet({
                   ? `${tile.title} — ${tile.artistName}`
                   : `টাইল (${tile.x}, ${tile.y}) — ${tile.artistName}`
               }
-              width={224}
-              height={224}
-              className="h-48 w-48 rounded-xl border-2 border-[#1F2430] bg-[#FFFDF8] object-contain shadow-[3px_3px_0_#1F2430] sm:h-56 sm:w-56"
+              width={160}
+              height={160}
+              className="h-36 w-36 rounded-xl border-2 border-[#1F2430] bg-[#FFFDF8] object-contain shadow-[3px_3px_0_#1F2430] sm:h-40 sm:w-40"
             />
           )}
         </div>
 
-        <dl className="mb-4 grid grid-cols-2 gap-2.5 rounded-xl border-[1.5px] border-[#1F2430] bg-[#FFF7E8] p-3 text-sm">
-          <div>
-            <dt className="text-xs font-medium text-[#1F2430]/70">শিল্পী</dt>
-            <dd className="font-semibold text-[#1F2430]">{tile.artistName}</dd>
+        <dl className="mb-3 grid grid-cols-[1fr_auto_auto] items-center gap-2 rounded-xl border-[1.5px] border-[#1F2430] bg-[#FFF7E8] px-3 py-2 text-xs">
+          <div className="min-w-0">
+            <dt className="text-[11px] font-medium text-[#1F2430]/65">শিল্পী</dt>
+            <dd className="truncate font-semibold text-[#1F2430]">{tile.artistName}</dd>
           </div>
-          <div>
-            <dt className="text-xs font-medium text-[#1F2430]/70">তারিখ</dt>
+          <div className="border-l border-[#1F2430]/15 pl-2.5">
+            <dt className="text-[11px] font-medium text-[#1F2430]/65">তারিখ</dt>
             <dd className="font-semibold text-[#1F2430]">{formatTileDate(tile.createdAt)}</dd>
           </div>
-          <div className="col-span-2 flex items-center justify-between border-t border-[#1F2430]/15 pt-2">
-            <dt className="text-xs font-medium text-[#1F2430]/70">স্থানাঙ্ক (Coordinates)</dt>
-            <dd className="rounded-lg border border-[#1F2430]/30 bg-[#FFFDF8] px-2 py-0.5 font-mono text-xs font-bold text-[#1F2430]">
+          <div className="border-l border-[#1F2430]/15 pl-2.5 text-right">
+            <dt className="text-[11px] font-medium text-[#1F2430]/65">টাইল</dt>
+            <dd className="rounded border border-[#1F2430]/30 bg-[#FFFDF8] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#1F2430]">
               ({tile.x}, {tile.y})
             </dd>
           </div>
         </dl>
 
         {!tile.isHidden ? (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {REACTION_ITEMS.map((item) => {
                 const count = tile.reactions?.[item.id] ?? 0;
                 const active = myReaction === item.id;
@@ -437,7 +437,7 @@ export function TileDetailSheet({
                         setReacting(false);
                       }
                     }}
-                    className={`inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-xl border-2 px-3 py-1.5 text-xs font-bold transition-transform active:scale-95 sm:min-h-0 sm:px-2.5 sm:py-1 ${
+                    className={`inline-flex min-h-[38px] cursor-pointer items-center gap-1 rounded-xl border-2 px-2.5 py-1 text-xs font-bold transition-transform active:scale-95 sm:min-h-0 ${
                       active
                         ? "border-[#0E9594] bg-[#E6F7F5] text-[#0E9594]"
                         : "border-[#1F2430]/25 bg-[#FFF7E8] text-[#1F2430] hover:border-[#1F2430]"
@@ -448,6 +448,15 @@ export function TileDetailSheet({
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={() => document.getElementById("tile-comment-input")?.focus()}
+                aria-label="মন্তব্যে যাও"
+                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 rounded-xl border-2 border-[#1F2430]/25 bg-[#FFF7E8] px-2.5 py-1 text-xs font-bold text-[#1F2430] hover:border-[#1F2430] sm:min-h-0"
+              >
+                <span>💬</span>
+                <span className="tabular-nums">{toBanglaDigits(comments.length || tile.commentCount || 0)}</span>
+              </button>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {myArtistId && tile.artistId === myArtistId && onEditTile ? (
@@ -455,7 +464,7 @@ export function TileDetailSheet({
                   type="button"
                   data-testid="edit-tile-btn"
                   onClick={() => onEditTile(tile)}
-                  className="wall-btn min-h-[40px] cursor-pointer bg-[#FFC53D] px-3 py-1 text-xs font-bold text-[#1F2430] sm:min-h-0"
+                  className="wall-btn min-h-[38px] cursor-pointer bg-[#FFC53D] px-3 py-1 text-xs font-bold text-[#1F2430] sm:min-h-0"
                 >
                   ✏️ এডিট করো
                 </button>
@@ -476,7 +485,7 @@ export function TileDetailSheet({
                   }
                   await handleCopy();
                 }}
-                className="wall-btn min-h-[40px] cursor-pointer bg-[#0E9594] px-3 py-1 text-xs font-bold text-white sm:min-h-0"
+                className="wall-btn min-h-[38px] cursor-pointer bg-[#0E9594] px-3 py-1 text-xs font-bold text-white sm:min-h-0"
               >
                 শেয়ার
               </button>
@@ -484,7 +493,7 @@ export function TileDetailSheet({
                 type="button"
                 data-testid="save-postcard-btn"
                 onClick={() => void downloadTilePostcard(tile, wallTheme)}
-                className="wall-btn min-h-[40px] cursor-pointer bg-[#FFF7E8] px-3 py-1 text-xs font-bold text-[#1F2430] sm:min-h-0"
+                className="wall-btn min-h-[38px] cursor-pointer bg-[#FFF7E8] px-3 py-1 text-xs font-bold text-[#1F2430] sm:min-h-0"
               >
                 পোস্টকার্ড সেভ
               </button>
@@ -492,47 +501,25 @@ export function TileDetailSheet({
           </div>
         ) : null}
 
-        <div className="mb-4 space-y-1.5">
-          <label htmlFor="tile-share-link" className="block text-xs font-semibold text-[#1F2430]/80">
-            শেয়ার লিংক
-          </label>
-          <div className="flex items-stretch gap-2">
-            <input
-              id="tile-share-link"
-              type="text"
-              readOnly
-              value={shareUrl}
-              onClick={(event) => event.currentTarget.select()}
-              className="min-w-0 flex-1 rounded-xl border-2 border-[#1F2430] bg-[#FFF7E8] px-3 py-2 font-mono text-xs text-[#1F2430] focus:outline-none focus:ring-2 focus:ring-[#0E9594]"
-            />
-            <button
-              type="button"
-              onClick={handleCopy}
-              className={`wall-btn shrink-0 cursor-pointer px-3.5 py-2 text-xs font-bold ${
-                copied ? "bg-[#0E9594] text-white" : "bg-[#FFC53D] text-[#1F2430]"
-              }`}
-            >
-              {copied ? "কপি হয়েছে!" : "কপি করো"}
-            </button>
-          </div>
-        </div>
-
         {!tile.isHidden ? (
-          <div data-testid="comments-section" className="mb-4 space-y-2.5 border-t border-[#1F2430]/15 pt-3">
-            <div className="flex items-center justify-between">
+          <div data-testid="comments-section" className="mb-3 space-y-2 border-t border-[#1F2430]/15 pt-2.5">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-bold text-[#1F2430]">
                 💬 মন্তব্য ({toBanglaDigits(comments.length || tile.commentCount || 0)})
               </h3>
+              {comments.length > 2 ? (
+                <span className="text-[10px] font-medium text-[#1F2430]/55">স্ক্রল করে দেখো ↕</span>
+              ) : null}
             </div>
 
             {commentsLoading ? (
               <p className="text-xs text-[#1F2430]/60">মন্তব্য লোড হচ্ছে…</p>
             ) : comments.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-[#1F2430]/20 bg-[#FFF7E8] px-3 py-2 text-xs text-[#1F2430]/65">
+              <p className="rounded-xl border border-dashed border-[#1F2430]/20 bg-[#FFF7E8] px-3 py-1.5 text-xs text-[#1F2430]/65">
                 এখনো কোনো মন্তব্য নেই — প্রথম মন্তব্যটি করো!
               </p>
             ) : (
-              <ul className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
+              <ul className="max-h-36 space-y-1.5 overflow-y-auto overscroll-contain rounded-xl border border-[#1F2430]/12 bg-[#FFFBF2] p-1.5 pr-1">
                 {comments.map((c) => (
                   <li
                     key={c.id}
@@ -656,12 +643,13 @@ export function TileDetailSheet({
               >
                 <div className="flex items-stretch gap-2">
                   <input
+                    id="tile-comment-input"
                     type="text"
                     maxLength={MAX_COMMENT_LENGTH}
                     data-testid="comment-input"
                     value={commentInput}
                     onChange={(e) => setCommentInput(e.target.value)}
-                    placeholder="এই ছবিটি নিয়ে কিছু লেখো…"
+                    placeholder="এই ছবিটি নিয়ে কিছু লেখো…"
                     aria-label="মন্তব্য লেখো"
                     className="min-w-0 flex-1 rounded-xl border-2 border-[#1F2430]/60 bg-[#FFF7E8] px-3 py-1.5 text-base font-semibold text-[#1F2430] focus:border-[#0E9594] focus:outline-none sm:text-xs"
                   />
@@ -683,6 +671,29 @@ export function TileDetailSheet({
             ) : null}
           </div>
         ) : null}
+
+        <div className="mb-2.5 flex items-center gap-2 border-t border-[#1F2430]/15 pt-2.5">
+          <label htmlFor="tile-share-link" className="shrink-0 text-[11px] font-semibold text-[#1F2430]/75">
+            শেয়ার লিংক
+          </label>
+          <input
+            id="tile-share-link"
+            type="text"
+            readOnly
+            value={shareUrl}
+            onClick={(event) => event.currentTarget.select()}
+            className="min-w-0 flex-1 rounded-lg border border-[#1F2430]/35 bg-[#FFF7E8] px-2.5 py-1 font-mono text-[11px] text-[#1F2430]/90 focus:outline-none focus:ring-2 focus:ring-[#0E9594]"
+          />
+          <button
+            type="button"
+            onClick={handleCopy}
+            className={`wall-btn shrink-0 cursor-pointer px-2.5 py-1 text-[11px] font-bold ${
+              copied ? "bg-[#0E9594] text-white" : "bg-[#FFC53D] text-[#1F2430]"
+            }`}
+          >
+            {copied ? "কপি হয়েছে!" : "কপি করো"}
+          </button>
+        </div>
 
         <div className="border-t border-[#1F2430]/15 pt-3">
           {showReportForm ? (

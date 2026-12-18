@@ -407,7 +407,17 @@ function WallCanvas({
 
   useEffect(() => {
     onHasVisibleLockedChange?.(visibleTiles.some((t) => t.status === "locked"));
-  }, [visibleTiles, onHasVisibleLockedChange]);
+    setTouchTapCoord((prev) => {
+      if (!prev) return null;
+      const existing = tileCacheRef.current.getTile(prev.x, prev.y);
+      return existing && existing.status !== "frontier" ? null : prev;
+    });
+    setHoverCoord((prev) => {
+      if (!prev) return null;
+      const existing = tileCacheRef.current.getTile(prev.x, prev.y);
+      return existing && existing.status !== "frontier" ? null : prev;
+    });
+  }, [visibleTiles, onHasVisibleLockedChange, tileCacheRef]);
 
   const fetchTilesForBounds = useCallback(
     (bounds: TilesQueryBounds): Promise<void> => {
@@ -415,6 +425,7 @@ function WallCanvas({
       const existing = pendingRequestsRef.current.get(key);
       if (existing) return existing;
 
+      const requestStartedAt = Date.now();
       const params = new URLSearchParams({
         minX: String(bounds.minX),
         maxX: String(bounds.maxX),
@@ -429,7 +440,7 @@ function WallCanvas({
         .then(async (res) => {
           if (!res.ok) throw new Error(`Tiles fetch failed with status ${res.status}`);
           const data = (await res.json()) as TilesApiResponse;
-          tileCacheRef.current.mergeResponse(bounds, data);
+          tileCacheRef.current.mergeResponse(bounds, data, requestStartedAt);
           if (!isMountedRef.current) return;
           if (typeof data.wsEnabled === "boolean") onWsAvailableRef.current?.(data.wsEnabled);
           if (Array.isArray(data.avatars)) onAvatarsSnapshotRef.current?.(data.avatars);
@@ -935,12 +946,16 @@ function WallCanvas({
               aria-label={`লক করা টাইল (${tile.x}, ${tile.y}) — কেউ আঁকছে…`}
               onClick={() => onLockedClick(tile)}
               style={{ left, top, width: TILE_SIZE, height: TILE_SIZE }}
-              className="pointer-events-auto absolute flex cursor-pointer flex-col items-center justify-center overflow-hidden bg-transparent p-0 text-center text-[#1F2430] focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-[#FFC53D]"
+              className={`pointer-events-auto absolute flex cursor-not-allowed flex-col items-center justify-center overflow-hidden p-0 text-center text-[#1F2430] focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-[#FFC53D] ${
+                tile.previewImage
+                  ? "bg-transparent"
+                  : "border-2 border-dashed border-[#FF6B4A]/80 bg-[#FFF3CC]/65"
+              }`}
             >
-              <span className="pointer-events-none absolute left-1 top-1 h-2.5 w-2.5 border-l-2 border-t-2 border-[#FF6B4A]/60" />
-              <span className="pointer-events-none absolute right-1 top-1 h-2.5 w-2.5 border-r-2 border-t-2 border-[#FF6B4A]/60" />
-              <span className="pointer-events-none absolute bottom-1 left-1 h-2.5 w-2.5 border-b-2 border-l-2 border-[#FF6B4A]/60" />
-              <span className="pointer-events-none absolute bottom-1 right-1 h-2.5 w-2.5 border-b-2 border-r-2 border-[#FF6B4A]/60" />
+              <span className="pointer-events-none absolute left-1 top-1 h-2.5 w-2.5 border-l-2 border-t-2 border-[#FF6B4A]" />
+              <span className="pointer-events-none absolute right-1 top-1 h-2.5 w-2.5 border-r-2 border-t-2 border-[#FF6B4A]" />
+              <span className="pointer-events-none absolute bottom-1 left-1 h-2.5 w-2.5 border-b-2 border-l-2 border-[#FF6B4A]" />
+              <span className="pointer-events-none absolute bottom-1 right-1 h-2.5 w-2.5 border-b-2 border-r-2 border-[#FF6B4A]" />
 
               {tile.previewImage ? (
                 <>
@@ -959,7 +974,7 @@ function WallCanvas({
                   </span>
                 </>
               ) : (
-                <div className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-[#FF6B4A]/45 bg-[#FFF3CC]/75 px-3 py-2 backdrop-blur-xs">
+                <div className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-[#FF6B4A]/65 bg-[#FFFDF8]/90 px-3 py-2 shadow-xs">
                   <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className="h-4 w-4 shrink-0 text-[#FF6B4A]">
                     <path
                       d="M4 20h4l10.5-10.5a1.5 1.5 0 0 0 0-2.12l-1.88-1.88a1.5 1.5 0 0 0-2.12 0L4 16v4Z"
@@ -970,7 +985,7 @@ function WallCanvas({
                     />
                     <path d="m13 7 4 4" stroke="#1F2430" strokeWidth="1.8" strokeLinecap="round" />
                   </svg>
-                  <span className="text-[11px] font-semibold leading-tight">কেউ আঁকছে…</span>
+                  <span className="text-[11px] font-bold leading-tight text-[#1F2430]">কেউ আঁকছে… 🔒</span>
                 </div>
               )}
             </button>
@@ -1455,6 +1470,7 @@ export function WallShell() {
     let reconnectTimer: number | null = null;
     let pingTimer: number | null = null;
     let backoffMs = 1500;
+    let needsResyncOnOpen = false;
 
     const connect = () => {
       if (closed) return;
@@ -1471,6 +1487,10 @@ export function WallShell() {
         if (closed) return;
         setWsConnected(true);
         backoffMs = 1500;
+        if (needsResyncOnOpen) {
+          needsResyncOnOpen = false;
+          setPollRevision((r) => r + 1);
+        }
         if (showPencilRef.current && myAvatarRef.current) {
           sendAvatarNetworkRef.current({ ...myAvatarRef.current, ts: Date.now() }, true);
         }
@@ -1487,6 +1507,7 @@ export function WallShell() {
       });
 
       const handleDrop = () => {
+        needsResyncOnOpen = true;
         if (pingTimer !== null) {
           window.clearInterval(pingTimer);
           pingTimer = null;
@@ -1517,16 +1538,24 @@ export function WallShell() {
     };
   }, [wsAvailable, applyRealtimeEvent]);
 
-  // Adaptive polling fallback + periodic pruning of expired locks while WS polling is paused
+  // Adaptive polling fallback + pruning expired locks + tab-return resync so tabs never show stale empty spots
   useEffect(() => {
     if (wsConnected) {
-      if (!hasVisibleLocked) return;
-      const id = window.setInterval(() => {
-        if (!document.hidden && tileCacheRef.current.pruneExpiredLocks()) {
-          setCacheRevision((r) => r + 1);
-        }
-      }, 5000);
-      return () => window.clearInterval(id);
+      const onVisible = () => {
+        if (!document.hidden) setPollRevision((r) => r + 1);
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      const id = hasVisibleLocked
+        ? window.setInterval(() => {
+            if (!document.hidden && tileCacheRef.current.pruneExpiredLocks()) {
+              setCacheRevision((r) => r + 1);
+            }
+          }, 5000)
+        : null;
+      return () => {
+        if (id !== null) window.clearInterval(id);
+        document.removeEventListener("visibilitychange", onVisible);
+      };
     }
     const delay = hasVisibleLocked ? POLL_ACTIVE_LOCK_MS : POLL_IDLE_MS;
     const pollNow = () => {
@@ -2039,8 +2068,23 @@ export function WallShell() {
           headers: { "Content-Type": "application/json", "X-Artist-Token": artist.token },
           body: JSON.stringify({ x, y }),
         });
-        const data = (await res.json()) as { error?: string; lockExpiresAt?: string };
-        if (!res.ok) return { ok: false, error: data.error ?? "টাইল লক করা যায়নি।" };
+        const data = (await res.json()) as { error?: string; code?: string; lockExpiresAt?: string };
+        if (!res.ok) {
+          if (res.status === 409) {
+            if (data.code === "TILE_LOCKED") {
+              tileCacheRef.current.upsertTile({
+                id: `${x},${y}`,
+                x,
+                y,
+                status: "locked",
+                lockExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+              });
+              setCacheRevision((r) => r + 1);
+            }
+            setPollRevision((r) => r + 1);
+          }
+          return { ok: false, error: data.error ?? "টাইল লক করা যায়নি।" };
+        }
 
         tileCacheRef.current.upsertTile({
           id: `${x},${y}`,
@@ -2154,7 +2198,7 @@ export function WallShell() {
 
   const handleLockedClick = useCallback(
     async (tile: LockedTile) => {
-      if (identityRef.current && tile.lockedBy === identityRef.current.id) {
+      if (identityRef.current && tile.lockedBy === identityRef.current.id && !studioCoord) {
         const res = await claimCoord(tile.x, tile.y);
         if (res.ok) {
           setStudioCoord({ x: tile.x, y: tile.y });
@@ -2163,7 +2207,7 @@ export function WallShell() {
       }
       showToast(`(${tile.x}, ${tile.y}) — কেউ এখন লাইভ আঁকছে…`);
     },
-    [claimCoord, showToast],
+    [claimCoord, showToast, studioCoord],
   );
 
   const handleLivePreview = useCallback(
@@ -2175,7 +2219,15 @@ export function WallShell() {
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         try {
-          ws.send(JSON.stringify({ type: "tile_preview", x: studioCoord.x, y: studioCoord.y, image: dataUrl }));
+          ws.send(
+            JSON.stringify({
+              type: "tile_preview",
+              x: studioCoord.x,
+              y: studioCoord.y,
+              artistId: identityRef.current.id,
+              image: dataUrl,
+            }),
+          );
           return;
         } catch {}
       }

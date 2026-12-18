@@ -36,6 +36,9 @@ interface WallEventRecord {
   x?: number;
   y?: number;
   image?: string;
+  artistId?: string;
+  lockedBy?: string;
+  lockExpiresAt?: string;
   id?: string;
   avatar?: AvatarRecord;
 }
@@ -94,6 +97,7 @@ export class WallRoom extends DurableObject<WorkerEnv> {
   private pendingEvents: WallEventRecord[] = [];
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private activeAvatars = new Map<string, AvatarRecord>();
+  private activeLocks = new Map<string, { x: number; y: number; lockedBy: string; lockExpiresAt: string }>();
   private activePreviews = new Map<string, { x: number; y: number; image: string; ts: number }>();
   private socketAvatarIds = new WeakMap<WebSocket, string>();
 
@@ -156,6 +160,20 @@ export class WallRoom extends DurableObject<WorkerEnv> {
       .slice(0, 120);
   }
 
+  private collectFreshLocks(): Array<{ type: "tile_locked"; x: number; y: number; lockedBy: string; lockExpiresAt: string }> {
+    const now = Date.now();
+    const out: Array<{ type: "tile_locked"; x: number; y: number; lockedBy: string; lockExpiresAt: string }> = [];
+    for (const [key, lock] of this.activeLocks.entries()) {
+      const expMs = Date.parse(lock.lockExpiresAt);
+      if (!Number.isFinite(expMs) || expMs <= now) {
+        this.activeLocks.delete(key);
+      } else {
+        out.push({ type: "tile_locked", x: lock.x, y: lock.y, lockedBy: lock.lockedBy, lockExpiresAt: lock.lockExpiresAt });
+      }
+    }
+    return out;
+  }
+
   private collectFreshPreviews(): Array<{ type: "tile_preview"; x: number; y: number; image: string }> {
     const now = Date.now();
     const out: Array<{ type: "tile_preview"; x: number; y: number; image: string }> = [];
@@ -171,17 +189,37 @@ export class WallRoom extends DurableObject<WorkerEnv> {
 
   private trackEventState(event: WallEventRecord): void {
     const ev = event as WallEventRecord & { tile?: { x?: number; y?: number } };
-    if (ev.type === "tile_preview" && Number.isInteger(ev.x) && Number.isInteger(ev.y) && typeof ev.image === "string") {
+    if (
+      ev.type === "tile_locked" &&
+      Number.isInteger(ev.x) &&
+      Number.isInteger(ev.y) &&
+      typeof ev.lockedBy === "string" &&
+      typeof ev.lockExpiresAt === "string"
+    ) {
+      const key = `${ev.x},${ev.y}`;
+      const existing = this.activeLocks.get(key);
+      if (existing && existing.lockedBy !== ev.lockedBy) {
+        this.activePreviews.delete(key);
+      }
+      this.activeLocks.set(key, { x: ev.x!, y: ev.y!, lockedBy: ev.lockedBy, lockExpiresAt: ev.lockExpiresAt });
+      if (this.activeLocks.size > 100) {
+        const oldestKey = this.activeLocks.keys().next().value;
+        if (oldestKey) this.activeLocks.delete(oldestKey);
+      }
+    } else if (ev.type === "tile_preview" && Number.isInteger(ev.x) && Number.isInteger(ev.y) && typeof ev.image === "string") {
       this.activePreviews.set(`${ev.x},${ev.y}`, { x: ev.x!, y: ev.y!, image: ev.image, ts: Date.now() });
       if (this.activePreviews.size > 40) {
         const oldestKey = this.activePreviews.keys().next().value;
         if (oldestKey) this.activePreviews.delete(oldestKey);
       }
     } else if ((ev.type === "tile_unlocked" || ev.type === "tile_hidden") && Number.isInteger(ev.x) && Number.isInteger(ev.y)) {
+      this.activeLocks.delete(`${ev.x},${ev.y}`);
       this.activePreviews.delete(`${ev.x},${ev.y}`);
     } else if (ev.type === "tile_filled" && Number.isInteger(ev.tile?.x) && Number.isInteger(ev.tile?.y)) {
+      this.activeLocks.delete(`${ev.tile!.x},${ev.tile!.y}`);
       this.activePreviews.delete(`${ev.tile!.x},${ev.tile!.y}`);
     } else if (ev.type === "wall_cleared") {
+      this.activeLocks.clear();
       this.activePreviews.clear();
     }
   }
@@ -262,9 +300,9 @@ export class WallRoom extends DurableObject<WorkerEnv> {
             avatars: this.collectFreshAvatars(),
           }),
         );
-        const previews = this.collectFreshPreviews();
-        if (previews.length > 0) {
-          server.send(JSON.stringify({ type: "batch", events: previews }));
+        const initialEvents: Array<WallEventRecord> = [...this.collectFreshLocks(), ...this.collectFreshPreviews()];
+        if (initialEvents.length > 0) {
+          server.send(JSON.stringify({ type: "batch", events: initialEvents }));
         }
       } catch {
         // Ignore transient initial send error
@@ -314,7 +352,16 @@ export class WallRoom extends DurableObject<WorkerEnv> {
         parsed.image.startsWith("data:image/") &&
         parsed.image.length <= MAX_PREVIEW_BYTES
       ) {
-        this.queueEvent(parsed);
+        const activeLock = this.activeLocks.get(`${parsed.x},${parsed.y}`);
+        if (
+          activeLock &&
+          Date.parse(activeLock.lockExpiresAt) > Date.now() &&
+          typeof parsed.artistId === "string" &&
+          parsed.artistId !== activeLock.lockedBy
+        ) {
+          return;
+        }
+        this.queueEvent({ type: "tile_preview", x: parsed.x, y: parsed.y, image: parsed.image });
         return;
       }
 

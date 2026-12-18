@@ -323,15 +323,30 @@ export function DrawingStudio({
     }
   }, [caption, onReclaimLock, onSubmitDrawing]);
 
-  // Keep tile lock alive silently every 4 minutes while drawing a new tile
+  // Keep tile lock alive reliably every 90s + on tab return so long/unhurried sessions never lose their spot
   useEffect(() => {
     if (isEditing) return;
-    const id = window.setInterval(() => {
-      if (!document.hidden) {
-        void onReclaimLock().catch(() => undefined);
-      }
-    }, 240_000);
-    return () => window.clearInterval(id);
+    const renew = () => {
+      void onReclaimLock()
+        .then((res) => {
+          if (!res.ok) {
+            setErrorInfo({
+              message: res.error ?? "এই জায়গার লক আর সক্রিয় নেই।",
+              expired: true,
+            });
+          }
+        })
+        .catch(() => undefined);
+    };
+    const id = window.setInterval(renew, 90_000);
+    const onVisible = () => {
+      if (!document.hidden) renew();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [isEditing, onReclaimLock]);
 
   // Keyboard shortcuts

@@ -285,8 +285,11 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await pageA.mouse.move(box.x + 190, box.y + 190, { steps: 5 });
     await pageA.mouse.up();
 
-    // Browser B watches Browser A's strokes live on (1,0) BEFORE submit!
+    // Browser B watches Browser A's strokes live on (1,0) BEFORE submit, and cannot enter/overwrite it!
     await expect(pageB.getByTestId("live-preview-1-0")).toBeVisible({ timeout: 8_000 });
+    await pageB.locator('[data-tile-id="1,0"]').click();
+    await expect(pageB.getByTestId("drawing-studio")).toHaveCount(0);
+    await expect(pageB.getByText(/\(1, 0\) — কেউ এখন লাইভ আঁকছে/)).toBeVisible();
 
     await pageA.getByTestId("studio-title-input").fill("বন্ধুদের দেয়াল");
     await pageA.getByRole("button", { name: "দেয়ালে বসাও" }).click();
