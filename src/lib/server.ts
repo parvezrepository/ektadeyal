@@ -290,7 +290,8 @@ export type AdminAction =
   | "clear_wall"
   | "set_theme"
   | "set_prompt"
-  | "set_limit";
+  | "set_limit"
+  | "set_timelapse";
 
 export interface AdminModerationOutcome {
   ok: boolean;
@@ -298,10 +299,12 @@ export interface AdminModerationOutcome {
   theme?: WallTheme;
   prompt?: string | null;
   dailyLimit?: number;
+  timelapseEnabled?: boolean;
   x?: number;
   y?: number;
   drawingId?: string;
   tile?: FilledTile;
+  stats?: WallStats;
 }
 
 const AVATAR_HTTP_STALE_MS = 25_000;
@@ -389,6 +392,7 @@ export interface WallStore {
     clientKey: string,
     now?: Date,
     title?: string,
+    expectedImageUrl?: string,
   ): Promise<{ tile: FilledTile; stats: WallStats }>;
   toggleReaction(
     artistId: string,
@@ -421,7 +425,7 @@ export interface WallStore {
   getAdminOverview(now?: Date): Promise<AdminOverviewResponse>;
   adminModerate(
     action: AdminAction,
-    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; dailyLimit?: number },
+    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; dailyLimit?: number; enabled?: boolean },
   ): Promise<AdminModerationOutcome>;
 }
 
@@ -626,9 +630,20 @@ export class D1WallStore implements WallStore {
     }
   }
 
+  private async getTimelapseEnabled(): Promise<boolean> {
+    try {
+      const row = await this.db
+        .prepare("SELECT value FROM wall_settings WHERE key = 'timelapse_enabled'")
+        .first<{ value: string }>();
+      return row?.value !== "0";
+    } catch {
+      return true;
+    }
+  }
+
   private async getStats(now: Date): Promise<WallStats> {
     const nowIso = now.toISOString();
-    const [s, theme, dailyPrompt, dailyLimit, locksRes, occupiedRes, hallRes] = await Promise.all([
+    const [s, theme, dailyPrompt, dailyLimit, timelapseEnabled, locksRes, occupiedRes, hallRes] = await Promise.all([
       this.db
         .prepare(
           `SELECT
@@ -641,6 +656,7 @@ export class D1WallStore implements WallStore {
       this.getTheme(),
       this.getDailyPrompt(),
       this.getDailyLimit(),
+      this.getTimelapseEnabled(),
       this.db
         .prepare("SELECT x, y FROM tiles WHERE status = 'locked' AND lock_expires_at > ? ORDER BY lock_expires_at DESC LIMIT 10")
         .bind(nowIso)
@@ -712,6 +728,7 @@ export class D1WallStore implements WallStore {
       dailyLimit,
       theme,
       dailyPrompt,
+      timelapseEnabled,
       activeCoords: locksRes.results.map((r) => ({ x: r.x, y: r.y })),
       recommendedFreeSpot: findRecommendedFreeSpot(occupiedSet),
       topTile: topEntry ? { x: topEntry.x, y: topEntry.y, totalReactions: topEntry.totalReactions } : null,
@@ -988,6 +1005,7 @@ export class D1WallStore implements WallStore {
     clientKey: string,
     now: Date = new Date(),
     title?: string,
+    expectedImageUrl?: string,
   ): Promise<{ tile: FilledTile; stats: WallStats }> {
     await this.checkRateLimit(`edit:${artistId}:${clientKey}`, 15, 60 * 1000, now);
     const { bytes: cleanPng } = validateAndSanitizePng(pngBytes);
@@ -995,7 +1013,7 @@ export class D1WallStore implements WallStore {
 
     const row = await this.db
       .prepare(
-        `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.is_hidden, d.created_at,
+        `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.is_hidden, d.created_at,
                 COALESCE(a.display_name, 'অজানা শিল্পী') AS artist_name
          FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id
          WHERE d.id = ?`,
@@ -1006,6 +1024,7 @@ export class D1WallStore implements WallStore {
         tile_x: number;
         tile_y: number;
         artist_id: string;
+        image_url: string;
         is_hidden: number;
         created_at: string;
         artist_name: string;
@@ -1017,6 +1036,17 @@ export class D1WallStore implements WallStore {
     }
     if (Number(row.is_hidden) === 1) {
       throw new ApiError(403, "রিপোর্টে লুকানো ছবি এডিট করা যাবে না।", "DRAWING_HIDDEN");
+    }
+    if (expectedImageUrl) {
+      const currentImgVer = row.image_url.startsWith("data:") ? imgVersionFromBase64(row.image_url) : undefined;
+      const currentResolved = resolveD1ImageUrl(row.tile_x, row.tile_y, row.id, row.image_url, currentImgVer, this.r2PublicUrl);
+      if (expectedImageUrl !== currentResolved && expectedImageUrl !== row.image_url) {
+        throw new ApiError(
+          409,
+          "অন্য ট্যাব বা ডিভাইস থেকে ছবিটি ইতিমধ্যে আপডেট হয়েছে! নতুন ছবি দেখে আবার এডিট করো।",
+          "EDIT_CONFLICT",
+        );
+      }
     }
 
     const r2Key = `${row.tile_x}_${row.tile_y}.png`;
@@ -1290,20 +1320,21 @@ export class D1WallStore implements WallStore {
   }
 
   async getTimelapse(): Promise<TimelapseResponse> {
-    const [{ results }, theme] = await Promise.all([
-      this.db
-        .prepare(
-          `SELECT d.id, d.tile_x, d.tile_y, d.artist_id,
-                  CASE WHEN d.image_url LIKE 'data:%' THEN NULL ELSE d.image_url END AS image_url,
-                  CASE WHEN d.image_url LIKE 'data:%' THEN (substr(d.image_url, max(1, length(d.image_url) - 36), 12) || length(d.image_url)) ELSE NULL END AS img_ver,
-                  d.created_at,
-                  COALESCE(a.display_name, 'অজানা শিল্পী') AS display_name
-           FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id
-           WHERE d.is_hidden = 0 ORDER BY d.created_at ASC, d.tile_x ASC, d.tile_y ASC`,
-        )
-        .all<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string | null; img_ver: string | null; created_at: string; display_name: string }>(),
-      this.getTheme(),
-    ]);
+    const [timelapseEnabled, theme] = await Promise.all([this.getTimelapseEnabled(), this.getTheme()]);
+    if (!timelapseEnabled) {
+      return { days: [], totalDrawings: 0, totalArtists: 0, theme, timelapseEnabled: false };
+    }
+    const { results } = await this.db
+      .prepare(
+        `SELECT d.id, d.tile_x, d.tile_y, d.artist_id,
+                CASE WHEN d.image_url LIKE 'data:%' THEN NULL ELSE d.image_url END AS image_url,
+                CASE WHEN d.image_url LIKE 'data:%' THEN (substr(d.image_url, max(1, length(d.image_url) - 36), 12) || length(d.image_url)) ELSE NULL END AS img_ver,
+                d.created_at,
+                COALESCE(a.display_name, 'অজানা শিল্পী') AS display_name
+         FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id
+         WHERE d.is_hidden = 0 ORDER BY d.created_at ASC, d.tile_x ASC, d.tile_y ASC`,
+      )
+      .all<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string | null; img_ver: string | null; created_at: string; display_name: string }>();
 
     return {
       ...groupTimelapseItems(
@@ -1319,6 +1350,7 @@ export class D1WallStore implements WallStore {
         })),
       ),
       theme,
+      timelapseEnabled: true,
     };
   }
 
@@ -1420,6 +1452,7 @@ export class D1WallStore implements WallStore {
       theme: await this.getTheme(),
       dailyPrompt: await this.getDailyPrompt(),
       dailyLimit: await this.getDailyLimit(),
+      timelapseEnabled: await this.getTimelapseEnabled(),
       stats: {
         totalDrawings: Number(countsRow?.total_drawings ?? 0),
         hiddenDrawings: Number(countsRow?.hidden_drawings ?? 0),
@@ -1436,8 +1469,19 @@ export class D1WallStore implements WallStore {
 
   async adminModerate(
     action: AdminAction,
-    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; dailyLimit?: number },
+    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; dailyLimit?: number; enabled?: boolean },
   ): Promise<AdminModerationOutcome> {
+    if (action === "set_timelapse") {
+      const enabled = params.enabled !== false;
+      await this.db
+        .prepare(
+          "INSERT INTO wall_settings (key, value, updated_at) VALUES ('timelapse_enabled', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(enabled ? "1" : "0", new Date().toISOString())
+        .run();
+      return { ok: true, action, timelapseEnabled: enabled };
+    }
+
     if (action === "set_limit") {
       const parsedLimit = parseDailyLimitSetting(params.dailyLimit);
       if (parsedLimit === null) {
@@ -1524,12 +1568,12 @@ export class D1WallStore implements WallStore {
 
     const row = await this.db
       .prepare(
-        `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.created_at,
+        `SELECT d.id, d.tile_x, d.tile_y, d.artist_id, d.image_url, d.title, d.created_at,
                 COALESCE(a.display_name, 'অজানা শিল্পী') AS display_name
          FROM drawings d LEFT JOIN artists a ON a.id = d.artist_id WHERE d.id = ?`,
       )
       .bind(params.drawingId)
-      .first<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string; created_at: string; display_name: string }>();
+      .first<{ id: string; tile_x: number; tile_y: number; artist_id: string; image_url: string; title: string | null; created_at: string; display_name: string }>();
 
     if (!row) throw new ApiError(404, "ছবিটি পাওয়া যায়নি।", "DRAWING_NOT_FOUND");
 
@@ -1543,6 +1587,22 @@ export class D1WallStore implements WallStore {
         this.db.prepare("UPDATE drawings SET is_hidden = 0 WHERE id = ?").bind(row.id),
         this.db.prepare("DELETE FROM reports WHERE drawing_id = ?").bind(row.id),
       ]);
+      const imgVer = row.image_url.startsWith("data:") ? imgVersionFromBase64(row.image_url) : undefined;
+      const [reactionRows, commentRow] = await Promise.all([
+        this.db
+          .prepare("SELECT emoji, COUNT(*) AS cnt FROM reactions WHERE drawing_id = ? GROUP BY emoji")
+          .bind(row.id)
+          .all<{ emoji: string; cnt: number }>(),
+        this.db
+          .prepare("SELECT COUNT(*) AS cnt FROM comments WHERE drawing_id = ?")
+          .bind(row.id)
+          .first<{ cnt: number }>()
+          .catch(() => ({ cnt: 0 })),
+      ]);
+      const reactions = emptyReactions();
+      for (const r of reactionRows.results) {
+        if (isReactionEmoji(r.emoji)) reactions[r.emoji] = Number(r.cnt);
+      }
       const tile: FilledTile = {
         id: keyOf(row.tile_x, row.tile_y),
         x: row.tile_x,
@@ -1550,8 +1610,11 @@ export class D1WallStore implements WallStore {
         status: "filled",
         drawingId: row.id,
         artistId: row.artist_id,
-        imageUrl: row.image_url,
+        imageUrl: resolveD1ImageUrl(row.tile_x, row.tile_y, row.id, row.image_url, imgVer, this.r2PublicUrl),
         artistName: row.display_name,
+        title: row.title ?? undefined,
+        reactions,
+        commentCount: Number(commentRow?.cnt ?? 0),
         isHidden: false,
         createdAt: row.created_at,
       };
@@ -1574,7 +1637,7 @@ export class D1WallStore implements WallStore {
     if (this.bucket) {
       await this.bucket.delete(`${row.tile_x}_${row.tile_y}.png`).catch(() => undefined);
     }
-    return { ok: true, action, x: row.tile_x, y: row.tile_y, drawingId: row.id };
+    return { ok: true, action, x: row.tile_x, y: row.tile_y, drawingId: row.id, stats: await this.getStats(new Date()) };
   }
 }
 
@@ -1614,6 +1677,7 @@ export class MemoryWallStore implements WallStore {
   private wallTheme: WallTheme = DEFAULT_WALL_THEME;
   private dailyPrompt: string | null = null;
   private dailyLimit: number = MAX_DAILY_DRAWINGS;
+  private timelapseEnabled: boolean = true;
 
   private checkRateLimit(key: string, limit: number, windowMs: number, now: Date) {
     const nowMs = now.getTime();
@@ -1757,6 +1821,7 @@ export class MemoryWallStore implements WallStore {
       dailyLimit: this.dailyLimit,
       theme: this.wallTheme,
       dailyPrompt: this.dailyPrompt,
+      timelapseEnabled: this.timelapseEnabled,
       activeCoords,
       recommendedFreeSpot: findRecommendedFreeSpot(occupiedSet),
       topTile,
@@ -1934,6 +1999,7 @@ export class MemoryWallStore implements WallStore {
     clientKey: string,
     now: Date = new Date(),
     title?: string,
+    expectedImageUrl?: string,
   ): Promise<{ tile: FilledTile; stats: WallStats }> {
     this.checkRateLimit(`edit:${artistId}:${clientKey}`, 15, 60 * 1000, now);
     const { bytes: cleanPng } = validateAndSanitizePng(pngBytes);
@@ -1947,6 +2013,13 @@ export class MemoryWallStore implements WallStore {
     }
     if (rec.drawing.isHidden) {
       throw new ApiError(403, "রিপোর্টে লুকানো ছবি এডিট করা যাবে না।", "DRAWING_HIDDEN");
+    }
+    if (expectedImageUrl && expectedImageUrl !== rec.drawing.imageUrl) {
+      throw new ApiError(
+        409,
+        "অন্য ট্যাব বা ডিভাইস থেকে ছবিটি ইতিমধ্যে আপডেট হয়েছে! নতুন ছবি দেখে আবার এডিট করো।",
+        "EDIT_CONFLICT",
+      );
     }
 
     const artist = this.artists.get(artistId);
@@ -2110,6 +2183,9 @@ export class MemoryWallStore implements WallStore {
   }
 
   async getTimelapse(): Promise<TimelapseResponse> {
+    if (!this.timelapseEnabled) {
+      return { days: [], totalDrawings: 0, totalArtists: 0, theme: this.wallTheme, timelapseEnabled: false };
+    }
     const items: TimelapseItem[] = [];
     for (const rec of this.tiles.values()) {
       if (rec.status !== "filled" || !rec.drawing || rec.drawing.isHidden) continue;
@@ -2124,7 +2200,7 @@ export class MemoryWallStore implements WallStore {
         dhakaDate: getDhakaDateString(new Date(rec.drawing.createdAt)),
       });
     }
-    return { ...groupTimelapseItems(items), theme: this.wallTheme };
+    return { ...groupTimelapseItems(items), theme: this.wallTheme, timelapseEnabled: true };
   }
 
   async getTileImage(key: string): Promise<Uint8Array | null> {
@@ -2182,6 +2258,7 @@ export class MemoryWallStore implements WallStore {
       theme: this.wallTheme,
       dailyPrompt: this.dailyPrompt,
       dailyLimit: this.dailyLimit,
+      timelapseEnabled: this.timelapseEnabled,
       stats: {
         totalDrawings: drawings.length,
         hiddenDrawings,
@@ -2198,8 +2275,13 @@ export class MemoryWallStore implements WallStore {
 
   async adminModerate(
     action: AdminAction,
-    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; dailyLimit?: number },
+    params: { drawingId?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; dailyLimit?: number; enabled?: boolean },
   ): Promise<AdminModerationOutcome> {
+    if (action === "set_timelapse") {
+      this.timelapseEnabled = params.enabled !== false;
+      return { ok: true, action, timelapseEnabled: this.timelapseEnabled };
+    }
+
     if (action === "set_limit") {
       const parsedLimit = parseDailyLimitSetting(params.dailyLimit);
       if (parsedLimit === null) {
@@ -2288,7 +2370,7 @@ export class MemoryWallStore implements WallStore {
     this.drawingsById.delete(params.drawingId);
     this.tiles.delete(keyOf(coord.x, coord.y));
     this.images.delete(`${coord.x}_${coord.y}.png`);
-    return { ok: true, action, x: coord.x, y: coord.y, drawingId: params.drawingId };
+    return { ok: true, action, x: coord.x, y: coord.y, drawingId: params.drawingId, stats: this.computeStats(new Date().toISOString()) };
   }
 }
 
@@ -2659,11 +2741,12 @@ export async function handleApiRequest(
       const body = await readJsonBody(request);
       const drawingId = typeof body.drawing_id === "string" ? body.drawing_id : "";
       const title = typeof body.title === "string" ? body.title : undefined;
+      const expectedImageUrl = typeof body.expected_image_url === "string" ? body.expected_image_url : undefined;
       if (!drawingId) throw new ApiError(400, "drawing_id প্রয়োজন।", "MISSING_DRAWING_ID");
       if (typeof body.image !== "string") throw new ApiError(400, "PNG ছবির ডেটা প্রয়োজন।", "MISSING_IMAGE");
 
       const pngBytes = decodeBase64Png(body.image);
-      const { tile, stats } = await store.editTile(artist.id, drawingId, pngBytes, clientKey, undefined, title);
+      const { tile, stats } = await store.editTile(artist.id, drawingId, pngBytes, clientKey, undefined, title, expectedImageUrl);
       await broadcastEvent(env, { type: "tile_filled", tile, stats }, waitUntil);
       return jsonResponse({ ok: true, tile }, 200);
     }
@@ -2839,7 +2922,7 @@ export async function handleApiRequest(
       await requireAdmin(request, env, store, clientKey);
       const body = await readJsonBody(request);
       const action = body.action as AdminAction;
-      if (!["hide", "unhide", "dismiss_reports", "delete", "unlock", "reset_all_limits", "clear_wall", "set_theme", "set_prompt", "set_limit"].includes(action)) {
+      if (!["hide", "unhide", "dismiss_reports", "delete", "unlock", "reset_all_limits", "clear_wall", "set_theme", "set_prompt", "set_limit", "set_timelapse"].includes(action)) {
         throw new ApiError(400, "অবৈধ অ্যাডমিন অ্যাকশন।", "INVALID_ACTION");
       }
       const outcome = await store.adminModerate(action, {
@@ -2854,9 +2937,12 @@ export async function handleApiRequest(
             : typeof body.dailyLimit === "number"
               ? body.dailyLimit
               : undefined,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
       });
 
-      if (outcome.action === "set_limit" && outcome.dailyLimit !== undefined) {
+      if (outcome.action === "set_timelapse" && outcome.timelapseEnabled !== undefined) {
+        await broadcastEvent(env, { type: "timelapse_toggled", enabled: outcome.timelapseEnabled }, waitUntil);
+      } else if (outcome.action === "set_limit" && outcome.dailyLimit !== undefined) {
         await broadcastEvent(env, { type: "limit_changed", dailyLimit: outcome.dailyLimit }, waitUntil);
       } else if (outcome.action === "set_prompt") {
         await broadcastEvent(env, { type: "prompt_changed", prompt: outcome.prompt ?? null }, waitUntil);
@@ -2871,7 +2957,11 @@ export async function handleApiRequest(
       } else if (outcome.action === "unhide" && outcome.tile) {
         await broadcastEvent(env, { type: "tile_filled", tile: outcome.tile }, waitUntil);
       } else if ((outcome.action === "delete" || outcome.action === "unlock") && outcome.x !== undefined && outcome.y !== undefined) {
-        await broadcastEvent(env, { type: "tile_unlocked", x: outcome.x, y: outcome.y }, waitUntil);
+        await broadcastEvent(
+          env,
+          { type: "tile_unlocked", x: outcome.x, y: outcome.y, ...(outcome.stats ? { stats: outcome.stats } : {}) },
+          waitUntil,
+        );
       }
 
       return jsonResponse(outcome, 200);

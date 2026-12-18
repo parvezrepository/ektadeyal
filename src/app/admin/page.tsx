@@ -72,7 +72,7 @@ export default function AdminPage() {
 
   const handleModerate = async (
     action: AdminAction,
-    params: { drawing_id?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; daily_limit?: number },
+    params: { drawing_id?: string; x?: number; y?: number; theme?: WallTheme; prompt?: string | null; daily_limit?: number; enabled?: boolean },
   ) => {
     if (!secret) return;
     setActionStatus(null);
@@ -100,7 +100,11 @@ export default function AdminPage() {
               ? "দেয়ালের থিম সফলভাবে পরিবর্তন করা হয়েছে!"
               : action === "set_limit"
                 ? `সবার দৈনিক আঁকার লিমিট এখন ${params.daily_limit ?? ""}টি সেট করা হয়েছে!`
-                : action === "set_prompt"
+                : action === "set_timelapse"
+                  ? params.enabled
+                    ? "টাইমল্যাপ্স দেয়ালের মেনুতে পুনরায় চালু করা হয়েছে!"
+                    : "টাইমল্যাপ্স দেয়ালের মেনু থেকে লুকানো হয়েছে!"
+                  : action === "set_prompt"
                 ? params.prompt
                   ? "আজকের চ্যালেঞ্জ প্রম্পট দেয়ালে লাইভ সেট হয়েছে!"
                   : "আজকের চ্যালেঞ্জ প্রম্পট মুছে ফেলা হয়েছে।"
@@ -438,6 +442,41 @@ export default function AdminPage() {
               ))}
             </div>
           </form>
+        </section>
+
+        <section className="wall-card flex flex-wrap items-center justify-between gap-3 bg-[#FFFDF8] p-4">
+          <div>
+            <h2 className="font-heading text-base font-bold">🎬 টাইমল্যাপ্স প্রদর্শন (Timelapse Visibility)</h2>
+            <p className="text-xs text-[#1F2430]/70">
+              চাইলে মূল দেয়ালের হেডার থেকে টাইমল্যাপ্স বাটন ও পেজটি লুকিয়ে রাখতে বা আবার চালু করতে পারো।
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="admin-timelapse-status"
+              className={`rounded-full border border-[#1F2430] px-2.5 py-0.5 text-[11px] font-bold ${
+                overview.timelapseEnabled === false
+                  ? "bg-[#FEE2E2] text-[#991B1B]"
+                  : "bg-[#E6F7F5] text-[#0E9594]"
+              }`}
+            >
+              {overview.timelapseEnabled === false ? "লুকানো আছে" : "চালু আছে"}
+            </span>
+            <button
+              type="button"
+              data-testid="admin-toggle-timelapse-btn"
+              onClick={() =>
+                void handleModerate("set_timelapse", { enabled: overview.timelapseEnabled === false })
+              }
+              className={`wall-btn cursor-pointer px-3.5 py-1.5 text-xs font-bold ${
+                overview.timelapseEnabled === false
+                  ? "bg-[#0E9594] text-white"
+                  : "bg-[#FFC53D] text-[#1F2430]"
+              }`}
+            >
+              {overview.timelapseEnabled === false ? "👁️ টাইমল্যাপ্স দেখাও" : "🙈 টাইমল্যাপ্স লুকাও"}
+            </button>
+          </div>
         </section>
 
         <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">

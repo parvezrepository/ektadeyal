@@ -235,6 +235,7 @@ export interface WallStats {
   hallOfFame?: HallOfFameEntry[];
   activeCoords?: { x: number; y: number }[];
   recommendedFreeSpot?: { x: number; y: number };
+  timelapseEnabled?: boolean;
 }
 
 export interface TilesApiResponse {
@@ -376,13 +377,14 @@ export interface TimelapseResponse {
   totalDrawings: number;
   totalArtists: number;
   theme?: WallTheme;
+  timelapseEnabled?: boolean;
 }
 
 export type WallRealtimeEvent =
   | { type: "connected"; clients: number; avatars?: AvatarState[] }
   | { type: "presence_count"; clients: number }
   | { type: "tile_locked"; x: number; y: number; lockedBy: string; lockExpiresAt: string }
-  | { type: "tile_unlocked"; x: number; y: number }
+  | { type: "tile_unlocked"; x: number; y: number; stats?: WallStats }
   | { type: "tile_preview"; x: number; y: number; image: string; artistId?: string }
   | { type: "tile_filled"; tile: FilledTile; stats?: WallStats }
   | { type: "tile_hidden"; x: number; y: number; drawingId: string }
@@ -393,6 +395,7 @@ export type WallRealtimeEvent =
   | { type: "daily_reset" }
   | { type: "wall_cleared" }
   | { type: "theme_changed"; theme: WallTheme }
+  | { type: "timelapse_toggled"; enabled: boolean }
   | { type: "prompt_changed"; prompt: string | null }
   | { type: "limit_changed"; dailyLimit: number }
   | { type: "avatar_state"; avatar: AvatarState }
@@ -476,6 +479,7 @@ export interface AdminOverviewResponse {
   theme: WallTheme;
   dailyPrompt?: string | null;
   dailyLimit: number;
+  timelapseEnabled?: boolean;
   stats: {
     totalDrawings: number;
     hiddenDrawings: number;
@@ -677,6 +681,133 @@ const BAMBOO_SVG_URI = `url("data:image/svg+xml,${encodeURIComponent(
   </svg>`,
 )}")`;
 
+interface WallSurfaceSpec {
+  backgroundColor: string;
+  patternImage: string;
+  vignetteImage: string | null;
+  baseW: number;
+  baseH: number;
+  minStep?: number;
+  roundSteps?: boolean;
+}
+
+const WALL_SURFACE_SPECS: Record<WallTheme, WallSurfaceSpec> = {
+  brick: {
+    backgroundColor: "#E8DDD0",
+    patternImage: BRICK_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 50% 25%, rgba(255,255,255,0.22), rgba(31,36,48,0.06) 80%)",
+    baseW: 180,
+    baseH: 90,
+    roundSteps: true,
+  },
+  terracotta: {
+    backgroundColor: "#E6CBBF",
+    patternImage: TERRACOTTA_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 50% 20%, rgba(255,244,230,0.22), rgba(56,28,18,0.12) 85%)",
+    baseW: 180,
+    baseH: 90,
+    roundSteps: true,
+  },
+  concrete: {
+    backgroundColor: "#DFDDD6",
+    patternImage: CONCRETE_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 50% 25%, rgba(255,255,255,0.24), rgba(31,36,48,0.08) 85%)",
+    baseW: 240,
+    baseH: 160,
+    roundSteps: true,
+  },
+  marble: {
+    backgroundColor: "#F3F1EC",
+    patternImage: MARBLE_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 45% 20%, rgba(255,255,255,0.45), rgba(31,36,48,0.04) 85%)",
+    baseW: 240,
+    baseH: 240,
+    roundSteps: true,
+  },
+  wood: {
+    backgroundColor: "#E7D5BE",
+    patternImage: WOOD_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 50% 22%, rgba(255,248,236,0.25), rgba(62,40,18,0.1) 85%)",
+    baseW: 160,
+    baseH: 200,
+    roundSteps: true,
+  },
+  sandstone: {
+    backgroundColor: "#E9D9C0",
+    patternImage: SANDSTONE_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 46% 24%, rgba(255,250,238,0.28), rgba(74,54,28,0.08) 85%)",
+    baseW: 240,
+    baseH: 120,
+    roundSteps: true,
+  },
+  slate: {
+    backgroundColor: "#CFD4DC",
+    patternImage: SLATE_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 50% 24%, rgba(255,255,255,0.22), rgba(24,30,40,0.12) 85%)",
+    baseW: 220,
+    baseH: 140,
+    roundSteps: true,
+  },
+  mosaic: {
+    backgroundColor: "#EAE7E0",
+    patternImage: MOSAIC_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 48% 20%, rgba(255,255,255,0.34), rgba(31,36,48,0.05) 85%)",
+    baseW: 144,
+    baseH: 144,
+    roundSteps: true,
+  },
+  bamboo: {
+    backgroundColor: "#E8D4B0",
+    patternImage: BAMBOO_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 50% 22%, rgba(255,248,230,0.26), rgba(72,52,22,0.1) 85%)",
+    baseW: 128,
+    baseH: 128,
+    roundSteps: true,
+  },
+  playful: {
+    backgroundColor: "#FFF7E8",
+    patternImage: "radial-gradient(circle, rgba(31,36,48,0.08) 1.25px, transparent 1.25px)",
+    vignetteImage: null,
+    baseW: 32,
+    baseH: 32,
+    minStep: 16,
+  },
+  plaster: {
+    backgroundColor: "#EFE5D8",
+    patternImage: PLASTER_SVG_URI,
+    vignetteImage: "radial-gradient(circle at 38% 18%, rgba(255,255,255,0.38), rgba(65,48,30,0.06) 80%)",
+    baseW: 220,
+    baseH: 220,
+    minStep: 110,
+    roundSteps: true,
+  },
+};
+
+export function getWallPatternMetrics(
+  theme: WallTheme,
+  zoom: number = 1,
+): {
+  backgroundColor: string;
+  patternImage: string;
+  vignetteImage: string | null;
+  repeatW: number;
+  repeatH: number;
+} {
+  const z = clampZoom(zoom);
+  const spec = WALL_SURFACE_SPECS[theme] ?? WALL_SURFACE_SPECS.plaster;
+  const rawW = spec.roundSteps ? Math.round(spec.baseW * z) : spec.baseW * z;
+  const rawH = spec.roundSteps ? Math.round(spec.baseH * z) : spec.baseH * z;
+  const repeatW = spec.minStep ? Math.max(spec.minStep, rawW) : Math.max(8, rawW);
+  const repeatH = spec.minStep ? Math.max(spec.minStep, rawH) : Math.max(8, rawH);
+  return {
+    backgroundColor: spec.backgroundColor,
+    patternImage: spec.patternImage,
+    vignetteImage: spec.vignetteImage,
+    repeatW,
+    repeatH,
+  };
+}
+
 export function getWallSurfaceStyle(
   theme: WallTheme,
   zoom: number = 1,
@@ -688,106 +819,20 @@ export function getWallSurfaceStyle(
   backgroundSize: string;
   backgroundPosition: string;
 } {
-  const z = clampZoom(zoom);
+  const metrics = getWallPatternMetrics(theme, zoom);
   const pos = `calc(50% + ${panX}px) calc(50% + ${panY}px)`;
-
-  if (theme === "brick") {
+  if (!metrics.vignetteImage) {
     return {
-      backgroundColor: "#E8DDD0",
-      backgroundImage: `${BRICK_SVG_URI}, radial-gradient(circle at 50% 25%, rgba(255,255,255,0.22), rgba(31,36,48,0.06) 80%)`,
-      backgroundSize: `${Math.round(180 * z)}px ${Math.round(90 * z)}px, 100% 100%`,
-      backgroundPosition: `${pos}, 0 0`,
-    };
-  }
-
-  if (theme === "terracotta") {
-    return {
-      backgroundColor: "#E6CBBF",
-      backgroundImage: `${TERRACOTTA_SVG_URI}, radial-gradient(circle at 50% 20%, rgba(255,244,230,0.22), rgba(56,28,18,0.12) 85%)`,
-      backgroundSize: `${Math.round(180 * z)}px ${Math.round(90 * z)}px, 100% 100%`,
-      backgroundPosition: `${pos}, 0 0`,
-    };
-  }
-
-  if (theme === "concrete") {
-    return {
-      backgroundColor: "#DFDDD6",
-      backgroundImage: `${CONCRETE_SVG_URI}, radial-gradient(circle at 50% 25%, rgba(255,255,255,0.24), rgba(31,36,48,0.08) 85%)`,
-      backgroundSize: `${Math.round(240 * z)}px ${Math.round(160 * z)}px, 100% 100%`,
-      backgroundPosition: `${pos}, 0 0`,
-    };
-  }
-
-  if (theme === "marble") {
-    return {
-      backgroundColor: "#F3F1EC",
-      backgroundImage: `${MARBLE_SVG_URI}, radial-gradient(circle at 45% 20%, rgba(255,255,255,0.45), rgba(31,36,48,0.04) 85%)`,
-      backgroundSize: `${Math.round(240 * z)}px ${Math.round(240 * z)}px, 100% 100%`,
-      backgroundPosition: `${pos}, 0 0`,
-    };
-  }
-
-  if (theme === "wood") {
-    return {
-      backgroundColor: "#E7D5BE",
-      backgroundImage: `${WOOD_SVG_URI}, radial-gradient(circle at 50% 22%, rgba(255,248,236,0.25), rgba(62,40,18,0.1) 85%)`,
-      backgroundSize: `${Math.round(160 * z)}px ${Math.round(200 * z)}px, 100% 100%`,
-      backgroundPosition: `${pos}, 0 0`,
-    };
-  }
-
-  if (theme === "sandstone") {
-    return {
-      backgroundColor: "#E9D9C0",
-      backgroundImage: `${SANDSTONE_SVG_URI}, radial-gradient(circle at 46% 24%, rgba(255,250,238,0.28), rgba(74,54,28,0.08) 85%)`,
-      backgroundSize: `${Math.round(240 * z)}px ${Math.round(120 * z)}px, 100% 100%`,
-      backgroundPosition: `${pos}, 0 0`,
-    };
-  }
-
-  if (theme === "slate") {
-    return {
-      backgroundColor: "#CFD4DC",
-      backgroundImage: `${SLATE_SVG_URI}, radial-gradient(circle at 50% 24%, rgba(255,255,255,0.22), rgba(24,30,40,0.12) 85%)`,
-      backgroundSize: `${Math.round(220 * z)}px ${Math.round(140 * z)}px, 100% 100%`,
-      backgroundPosition: `${pos}, 0 0`,
-    };
-  }
-
-  if (theme === "mosaic") {
-    return {
-      backgroundColor: "#EAE7E0",
-      backgroundImage: `${MOSAIC_SVG_URI}, radial-gradient(circle at 48% 20%, rgba(255,255,255,0.34), rgba(31,36,48,0.05) 85%)`,
-      backgroundSize: `${Math.round(144 * z)}px ${Math.round(144 * z)}px, 100% 100%`,
-      backgroundPosition: `${pos}, 0 0`,
-    };
-  }
-
-  if (theme === "bamboo") {
-    return {
-      backgroundColor: "#E8D4B0",
-      backgroundImage: `${BAMBOO_SVG_URI}, radial-gradient(circle at 50% 22%, rgba(255,248,230,0.26), rgba(72,52,22,0.1) 85%)`,
-      backgroundSize: `${Math.round(128 * z)}px ${Math.round(128 * z)}px, 100% 100%`,
-      backgroundPosition: `${pos}, 0 0`,
-    };
-  }
-
-  if (theme === "playful") {
-    const dotStep = Math.max(16, 32 * z);
-    return {
-      backgroundColor: "#FFF7E8",
-      backgroundImage: "radial-gradient(circle, rgba(31,36,48,0.08) 1.25px, transparent 1.25px)",
-      backgroundSize: `${dotStep}px ${dotStep}px`,
+      backgroundColor: metrics.backgroundColor,
+      backgroundImage: metrics.patternImage,
+      backgroundSize: `${metrics.repeatW}px ${metrics.repeatH}px`,
       backgroundPosition: pos,
     };
   }
-
-  // Default: realistic architectural lime plaster
-  const plasterStep = Math.max(110, Math.round(220 * z));
   return {
-    backgroundColor: "#EFE5D8",
-    backgroundImage: `${PLASTER_SVG_URI}, radial-gradient(circle at 38% 18%, rgba(255,255,255,0.38), rgba(65,48,30,0.06) 80%)`,
-    backgroundSize: `${plasterStep}px ${plasterStep}px, 100% 100%`,
+    backgroundColor: metrics.backgroundColor,
+    backgroundImage: `${metrics.patternImage}, ${metrics.vignetteImage}`,
+    backgroundSize: `${metrics.repeatW}px ${metrics.repeatH}px, 100% 100%`,
     backgroundPosition: `${pos}, 0 0`,
   };
 }

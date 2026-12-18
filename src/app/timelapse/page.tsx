@@ -2,7 +2,17 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { DEFAULT_WALL_THEME, TILE_PITCH, TILE_SIZE, clampZoom, getWallSurfaceStyle, type TimelapseItem, type TimelapseResponse } from "@/lib/wall";
+import {
+  DEFAULT_WALL_THEME,
+  TILE_PITCH,
+  TILE_SIZE,
+  clampZoom,
+  getVisibleTileBounds,
+  getWallSurfaceStyle,
+  zoomAtScreenPoint,
+  type TimelapseItem,
+  type TimelapseResponse,
+} from "@/lib/wall";
 
 const SPEED_OPTIONS = [1, 2, 5, 10] as const;
 
@@ -14,7 +24,13 @@ export default function TimelapsePage() {
   const [speed, setSpeed] = useState<number>(2);
   const [zoom, setZoom] = useState<number>(0.45);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 1280, height: 720 });
 
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const panRef = useRef(pan);
+  panRef.current = pan;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
 
   useEffect(() => {
@@ -70,6 +86,60 @@ export default function TimelapsePage() {
 
   const visibleItems = useMemo(() => flatItems.slice(0, cursor), [flatItems, cursor]);
 
+  const culledVisibleItems = useMemo(() => {
+    const bounds = getVisibleTileBounds({ panX: pan.x, panY: pan.y, zoom }, stageSize.width, stageSize.height, 2);
+    return visibleItems.filter(
+      (item) =>
+        item.x >= bounds.minX &&
+        item.x <= bounds.maxX &&
+        item.y >= bounds.minY &&
+        item.y <= bounds.maxY,
+    );
+  }, [visibleItems, pan.x, pan.y, zoom, stageSize.width, stageSize.height]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const sync = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) setStageSize({ width: Math.round(r.width), height: Math.round(r.height) });
+    };
+    sync();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (!e.ctrlKey && !e.metaKey && (Math.abs(e.deltaX) > 0 || e.shiftKey)) {
+        const dx = e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
+        const dy = e.shiftKey && e.deltaX === 0 ? 0 : e.deltaY;
+        setPan((prev) => ({ x: prev.x - dx, y: prev.y - dy }));
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const factor = Math.exp(-e.deltaY * (e.ctrlKey || e.metaKey ? 0.008 : 0.0016));
+      const curZoom = zoomRef.current;
+      const curPan = panRef.current;
+      const nextCam = zoomAtScreenPoint(
+        { panX: curPan.x, panY: curPan.y, zoom: curZoom },
+        curZoom * factor,
+        px,
+        py,
+        rect.width,
+        rect.height,
+      );
+      setZoom(nextCam.zoom);
+      setPan({ x: nextCam.panX, y: nextCam.panY });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      ro?.disconnect();
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
   const currentStats = useMemo(() => {
     const artistSet = new Set<string>();
     for (const item of visibleItems) artistSet.add(item.artistId);
@@ -113,6 +183,7 @@ export default function TimelapsePage() {
       </header>
 
       <div
+        ref={stageRef}
         onPointerDown={(e) => {
           dragStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
         }}
@@ -138,15 +209,30 @@ export default function TimelapsePage() {
           </div>
         ) : !data ? (
           <div className="flex h-full items-center justify-center text-sm font-bold">টাইমল্যাপ্স লোড হচ্ছে…</div>
+        ) : data.timelapseEnabled === false ? (
+          <div className="flex h-full items-center justify-center p-4">
+            <div
+              data-testid="timelapse-disabled-notice"
+              className="wall-card max-w-sm space-y-3 bg-[#FFFDF8] p-5 text-center"
+            >
+              <p className="font-heading text-base font-bold text-[#1F2430]">🙈 টাইমল্যাপ্স সাময়িকভাবে বন্ধ আছে</p>
+              <p className="text-xs text-[#1F2430]/75">
+                অ্যাডমিন প্যানেল থেকে টাইমল্যাপ্স প্রদর্শন বর্তমানে লুকানো হয়েছে।
+              </p>
+              <Link href="/" className="wall-btn inline-block bg-[#0E9594] px-4 py-1.5 text-xs font-bold text-white">
+                দেয়ালে ফিরো
+              </Link>
+            </div>
+          </div>
         ) : (
           <div
             style={{
               transformOrigin: "0 0",
               transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
             }}
-            className="pointer-events-none absolute left-1/2 top-1/2"
+            className="pointer-events-none absolute left-1/2 top-1/2 will-change-transform"
           >
-            {visibleItems.map((item) => (
+            {culledVisibleItems.map((item) => (
               <div
                 key={item.id}
                 style={{
@@ -154,6 +240,7 @@ export default function TimelapsePage() {
                   top: item.y * TILE_PITCH - TILE_SIZE / 2,
                   width: TILE_SIZE,
                   height: TILE_SIZE,
+                  contain: "layout style paint",
                 }}
                 className="absolute overflow-hidden border-0 bg-transparent"
               >
@@ -162,6 +249,7 @@ export default function TimelapsePage() {
                   alt={`(${item.x}, ${item.y}) — ${item.artistName}`}
                   width={TILE_SIZE}
                   height={TILE_SIZE}
+                  decoding="async"
                   className="block h-[calc(100%+1px)] w-[calc(100%+1px)] max-w-none object-cover"
                 />
               </div>

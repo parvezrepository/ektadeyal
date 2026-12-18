@@ -21,7 +21,7 @@ import {
   getDhakaDateString,
   getPencilColorForId,
   getVisibleTileBounds,
-  getWallSurfaceStyle,
+  getWallPatternMetrics,
   parseCenterCoords,
   toBanglaDigits,
   zoomAtScreenPoint,
@@ -158,7 +158,7 @@ async function copyText(text: string): Promise<boolean> {
   return false;
 }
 
-function PencilAvatarView({
+const PencilAvatarView = React.memo(function PencilAvatarView({
   avatar,
   isSelf,
   clusterCount = 1,
@@ -296,7 +296,7 @@ function PencilAvatarView({
       </span>
     </div>
   );
-}
+});
 
 interface WallCanvasProps {
   camera: CameraState;
@@ -389,12 +389,42 @@ function WallCanvas({
   const hadMultiTouchRef = useRef(false);
   const lastPointerTypeRef = useRef<string>("mouse");
   const suppressClickUntilRef = useRef(0);
+  const pendingCamRef = useRef<CameraState | null>(null);
+  const rafCamIdRef = useRef<number | null>(null);
+  const inertiaRafRef = useRef<number | null>(null);
+  const velocityRef = useRef<{ vx: number; vy: number; lastTs: number }>({ vx: 0, vy: 0, lastTs: 0 });
+
+  const stopInertia = useCallback(() => {
+    if (inertiaRafRef.current !== null) {
+      window.cancelAnimationFrame(inertiaRafRef.current);
+      inertiaRafRef.current = null;
+    }
+  }, []);
+
+  const scheduleCameraUpdate = useCallback(
+    (updater: (prev: CameraState) => CameraState) => {
+      const base = pendingCamRef.current ?? cameraRef.current;
+      const next = updater(base);
+      pendingCamRef.current = next;
+      cameraRef.current = next;
+      if (rafCamIdRef.current !== null) return;
+      rafCamIdRef.current = window.requestAnimationFrame(() => {
+        rafCamIdRef.current = null;
+        const flushed = pendingCamRef.current;
+        pendingCamRef.current = null;
+        if (flushed) onCameraChange(flushed);
+      });
+    },
+    [onCameraChange],
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       if (debounceTimerRef.current !== null) window.clearTimeout(debounceTimerRef.current);
+      if (rafCamIdRef.current !== null) window.cancelAnimationFrame(rafCamIdRef.current);
+      if (inertiaRafRef.current !== null) window.cancelAnimationFrame(inertiaRafRef.current);
     };
   }, []);
 
@@ -532,19 +562,28 @@ function WallCanvas({
 
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
+      stopInertia();
       onCancelRecentering();
+      // Two-finger trackpad swipe or Shift+Wheel pans smoothly; pinch (ctrl/meta) or mouse vertical wheel zooms
+      if (!event.ctrlKey && !event.metaKey && (Math.abs(event.deltaX) > 0 || event.shiftKey)) {
+        const dx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX;
+        const dy = event.shiftKey && event.deltaX === 0 ? 0 : event.deltaY;
+        scheduleCameraUpdate((prev) => ({ ...prev, panX: prev.panX - dx, panY: prev.panY - dy }));
+        return;
+      }
       const rect = el.getBoundingClientRect();
       const pointX = event.clientX - rect.left;
       const pointY = event.clientY - rect.top;
-      const zoomFactor = Math.exp(-event.deltaY * 0.0015);
-      onCameraChange((prev) =>
+      const sensitivity = event.ctrlKey || event.metaKey ? 0.008 : 0.0016;
+      const zoomFactor = Math.exp(-event.deltaY * sensitivity);
+      scheduleCameraUpdate((prev) =>
         zoomAtScreenPoint(prev, prev.zoom * zoomFactor, pointX, pointY, rect.width, rect.height),
       );
     };
 
     el.addEventListener("wheel", handleWheel, { passive: false });
     return () => el.removeEventListener("wheel", handleWheel);
-  }, [onCameraChange, onCancelRecentering]);
+  }, [onCancelRecentering, scheduleCameraUpdate, stopInertia]);
 
   const screenToTileCoord = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
     const el = containerRef.current;
@@ -563,7 +602,9 @@ function WallCanvas({
     lastPointerTypeRef.current = event.pointerType || "mouse";
     const targetEl = event.target as HTMLElement | null;
     if (targetEl?.closest?.("header, aside, [data-testid='avatar-control-bar']")) return;
+    stopInertia();
     onCancelRecentering();
+    velocityRef.current = { vx: 0, vy: 0, lastTs: performance.now() };
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
     if (pointersRef.current.size === 1) {
@@ -628,7 +669,14 @@ function WallCanvas({
       if (hasDraggedRef.current) {
         const dx = event.clientX - prevPoint.x;
         const dy = event.clientY - prevPoint.y;
-        onCameraChange((prev) => ({ ...prev, panX: prev.panX + dx, panY: prev.panY + dy }));
+        const now = performance.now();
+        const dtSec = Math.max(0.004, Math.min(0.06, (now - velocityRef.current.lastTs) / 1000));
+        velocityRef.current = {
+          vx: velocityRef.current.vx * 0.55 + (dx / dtSec) * 0.45,
+          vy: velocityRef.current.vy * 0.55 + (dy / dtSec) * 0.45,
+          lastTs: now,
+        };
+        scheduleCameraUpdate((prev) => ({ ...prev, panX: prev.panX + dx, panY: prev.panY + dy }));
       }
       pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
       return;
@@ -657,7 +705,7 @@ function WallCanvas({
       const nextDist = Math.hypot(otherPoint.x - event.clientX, otherPoint.y - event.clientY);
       const rect = event.currentTarget.getBoundingClientRect();
 
-      onCameraChange((prev) => {
+      scheduleCameraUpdate((prev) => {
         const panned: CameraState = { ...prev, panX: prev.panX + (nextMidX - prevMidX), panY: prev.panY + (nextMidY - prevMidY) };
         if (prevDist > 1 && nextDist > 1) {
           return zoomAtScreenPoint(panned, prev.zoom * (nextDist / prevDist), nextMidX - rect.left, nextMidY - rect.top, rect.width, rect.height);
@@ -679,6 +727,7 @@ function WallCanvas({
     } catch {}
 
     if (pointersRef.current.size === 0) {
+      const wasPanningSingle = hasDraggedRef.current && !hadMultiTouchRef.current;
       if (hasDraggedRef.current || hadMultiTouchRef.current) {
         suppressClickUntilRef.current = Date.now() + 450;
       }
@@ -686,6 +735,31 @@ function WallCanvas({
       hadMultiTouchRef.current = false;
       dragOriginRef.current = null;
       setIsDragging(false);
+
+      // Gentle 60fps friction glide on fast touch/mouse flicks (silent no-op if finger stopped before lift)
+      const now = performance.now();
+      let { vx, vy } = velocityRef.current;
+      if (wasPanningSingle && now - velocityRef.current.lastTs <= 55 && Math.hypot(vx, vy) > 160) {
+        let prevTick = now;
+        const glide = (ts: number) => {
+          const dt = Math.min(0.05, Math.max(0.004, (ts - prevTick) / 1000));
+          prevTick = ts;
+          const decay = Math.pow(0.06, dt); // smooth ~0.5s glide
+          vx *= decay;
+          vy *= decay;
+          if (Math.hypot(vx, vy) < 20) {
+            inertiaRafRef.current = null;
+            return;
+          }
+          onCameraChange((prev) => ({
+            ...prev,
+            panX: prev.panX + vx * dt,
+            panY: prev.panY + vy * dt,
+          }));
+          inertiaRafRef.current = window.requestAnimationFrame(glide);
+        };
+        inertiaRafRef.current = window.requestAnimationFrame(glide);
+      }
     }
   };
 
@@ -741,7 +815,9 @@ function WallCanvas({
 
   const showOriginInvite =
     totalFilledTiles === 0 && !visibleTiles.some((t) => t.x === 0 && t.y === 0);
-  const surfaceStyle = getWallSurfaceStyle(wallTheme, camera.zoom, camera.panX, camera.panY);
+  const patternMetrics = getWallPatternMetrics(wallTheme, camera.zoom);
+  const bgOffsetX = (((camera.panX % patternMetrics.repeatW) + patternMetrics.repeatW) % patternMetrics.repeatW) - patternMetrics.repeatW;
+  const bgOffsetY = (((camera.panY % patternMetrics.repeatH) + patternMetrics.repeatH) % patternMetrics.repeatH) - patternMetrics.repeatH;
 
   return (
     <div
@@ -762,12 +838,31 @@ function WallCanvas({
       onClick={handleClick}
       style={{
         touchAction: "none",
-        ...surfaceStyle,
+        backgroundColor: patternMetrics.backgroundColor,
       }}
       className={`relative h-full w-full select-none overflow-hidden ${
         is3dMode ? "wall-3d-stage" : ""
       } ${isDragging ? "cursor-grabbing" : "cursor-crosshair"}`}
     >
+      {/* GPU-translated repeating wall pattern avoids CPU SVG re-rasterization while panning */}
+      <div
+        aria-hidden="true"
+        style={{
+          inset: `-${Math.ceil(Math.max(patternMetrics.repeatW, patternMetrics.repeatH)) + 24}px`,
+          backgroundImage: patternMetrics.patternImage,
+          backgroundSize: `${patternMetrics.repeatW}px ${patternMetrics.repeatH}px`,
+          backgroundPosition: "center center",
+          transform: `translate3d(${bgOffsetX}px, ${bgOffsetY}px, 0)`,
+        }}
+        className="pointer-events-none absolute will-change-transform"
+      />
+      {patternMetrics.vignetteImage ? (
+        <div
+          aria-hidden="true"
+          style={{ backgroundImage: patternMetrics.vignetteImage }}
+          className="pointer-events-none absolute inset-0"
+        />
+      ) : null}
       <div
         style={{
           transform: is3dMode
@@ -775,7 +870,9 @@ function WallCanvas({
             : undefined,
           transformStyle: is3dMode ? "preserve-3d" : undefined,
         }}
-        className="pointer-events-none relative h-full w-full transition-transform duration-200 ease-out"
+        className={`pointer-events-none relative h-full w-full ${
+          is3dMode ? "transition-transform duration-200 ease-out" : ""
+        }`}
       >
         <div
           data-testid="wall-world"
@@ -905,7 +1002,7 @@ function WallCanvas({
                 data-tile-hidden={tile.isHidden ? "true" : "false"}
                 aria-label={`টাইল (${tile.x}, ${tile.y}) — শিল্পী: ${tile.artistName}`}
                 onClick={() => onSelectTile(tile)}
-                style={{ left, top, width: TILE_SIZE, height: TILE_SIZE }}
+                style={{ left, top, width: TILE_SIZE, height: TILE_SIZE, contain: "layout style paint" }}
                 className={`pointer-events-auto absolute cursor-pointer overflow-hidden border-0 bg-transparent p-0 transition-transform hover:z-10 hover:rounded-lg hover:outline-2 hover:outline-[#FF6B4A]/75 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-[#FF6B4A] ${
                   tile.isNew ? "animate-tile-pop" : ""
                 } ${is3dMode ? "shadow-[6px_10px_18px_rgba(31,36,48,0.25)] ring-1 ring-white/40" : ""}`}
@@ -927,6 +1024,7 @@ function WallCanvas({
                     }
                     width={TILE_SIZE}
                     height={TILE_SIZE}
+                    decoding="async"
                     draggable={false}
                     className="pointer-events-none block h-[calc(100%+1px)] w-[calc(100%+1px)] max-w-none select-none object-cover"
                   />
@@ -945,7 +1043,7 @@ function WallCanvas({
               data-tile-status="locked"
               aria-label={`লক করা টাইল (${tile.x}, ${tile.y}) — কেউ আঁকছে…`}
               onClick={() => onLockedClick(tile)}
-              style={{ left, top, width: TILE_SIZE, height: TILE_SIZE }}
+              style={{ left, top, width: TILE_SIZE, height: TILE_SIZE, contain: "layout style paint" }}
               className={`pointer-events-auto absolute flex cursor-not-allowed flex-col items-center justify-center overflow-hidden p-0 text-center text-[#1F2430] focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-[#FFC53D] ${
                 tile.previewImage
                   ? "bg-transparent"
@@ -1327,20 +1425,68 @@ export function WallShell() {
           lockedBy: ev.lockedBy,
           lockExpiresAt: ev.lockExpiresAt,
         });
+        setStats((prev) => {
+          if (!prev) return prev;
+          const prevCoords = prev.activeCoords ?? [];
+          if (prevCoords.some((c) => c.x === ev.x && c.y === ev.y)) return prev;
+          return {
+            ...prev,
+            totalLockedTiles: (prev.totalLockedTiles ?? 0) + 1,
+            activeCoords: [...prevCoords, { x: ev.x, y: ev.y }].slice(-10),
+          };
+        });
         setCacheRevision((r) => r + 1);
       } else if (ev.type === "tile_preview") {
         tileCacheRef.current.updateLockedPreview(ev.x, ev.y, ev.image);
         setCacheRevision((r) => r + 1);
       } else if (ev.type === "tile_unlocked") {
         tileCacheRef.current.removeTile(ev.x, ev.y);
+        setStats((prev) => {
+          if (ev.stats) return ev.stats;
+          if (!prev) return prev;
+          const nextCoords = (prev.activeCoords ?? []).filter((c) => !(c.x === ev.x && c.y === ev.y));
+          return {
+            ...prev,
+            totalLockedTiles: Math.max(0, (prev.totalLockedTiles ?? 1) - 1),
+            activeCoords: nextCoords,
+          };
+        });
+        setSelectedTile((curr) => {
+          if (curr && curr.x === ev.x && curr.y === ev.y) {
+            showToast("এই ছবিটি দেয়াল থেকে সরানো হয়েছে।");
+            return null;
+          }
+          return curr;
+        });
         setCacheRevision((r) => r + 1);
       } else if (ev.type === "tile_filled") {
         tileCacheRef.current.upsertTile({ ...ev.tile, isNew: true });
-        if (ev.stats) setStats(ev.stats);
+        setStats((prev) => {
+          if (ev.stats) return ev.stats;
+          if (!prev) return prev;
+          const nextCoords = (prev.activeCoords ?? []).filter(
+            (c) => !(c.x === ev.tile.x && c.y === ev.tile.y),
+          );
+          return { ...prev, activeCoords: nextCoords };
+        });
+        setSelectedTile((curr) =>
+          curr && curr.drawingId === ev.tile.drawingId ? { ...ev.tile } : curr,
+        );
+        setEditingTile((curr) => {
+          if (curr && curr.drawingId === ev.tile.drawingId && ev.tile.imageUrl !== curr.imageUrl) {
+            showToast("⚠️ অন্য ট্যাব থেকে এই ছবিটি আপডেট হয়েছে!");
+          }
+          return curr;
+        });
         if (soundEnabledRef.current && ev.tile.artistId !== identityRef.current?.id) {
           playWallAudioTone("tile");
         }
         setCacheRevision((r) => r + 1);
+      } else if (ev.type === "timelapse_toggled") {
+        setStats((prev) => (prev ? { ...prev, timelapseEnabled: ev.enabled } : prev));
+        showToast(
+          ev.enabled ? "🎬 টাইমল্যাপ্স পুনরায় চালু করা হয়েছে!" : "🙈 অ্যাডমিন টাইমল্যাপ্স সাময়িকভাবে লুকিয়েছেন।",
+        );
       } else if (ev.type === "tile_hidden") {
         tileCacheRef.current.markTileHidden(ev.x, ev.y);
         setCacheRevision((r) => r + 1);
@@ -2392,7 +2538,12 @@ export function WallShell() {
       const res = await fetch("/api/tiles/edit", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Artist-Token": artist.token },
-        body: JSON.stringify({ drawing_id: editingTile.drawingId, image: pngDataUrl, title }),
+        body: JSON.stringify({
+          drawing_id: editingTile.drawingId,
+          image: pngDataUrl,
+          title,
+          expected_image_url: editingTile.imageUrl,
+        }),
       });
 
       const body = (await res.json()) as { ok?: boolean; tile?: FilledTile; error?: string; code?: string };
@@ -2672,7 +2823,15 @@ export function WallShell() {
   }, [persistIdentity]);
 
   const wallTheme: WallTheme = stats?.theme ?? DEFAULT_WALL_THEME;
-  const activeCoords = stats?.activeCoords ?? [];
+  const timelapseEnabled = stats?.timelapseEnabled ?? true;
+  const activeCoords = useMemo(() => {
+    const raw = stats?.activeCoords ?? [];
+    return raw.filter((c) => {
+      const t = tileCacheRef.current.getTile(c.x, c.y);
+      return !t || t.status === "locked";
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stats?.activeCoords, cacheRevision]);
   const topTile = stats?.topTile ?? null;
   const hallOfFame = stats?.hallOfFame ?? [];
   const dailyPrompt = stats?.dailyPrompt ?? null;
@@ -2837,12 +2996,15 @@ export function WallShell() {
             >
               রিকভারি কোড
             </button>
-            <Link
-              href="/timelapse"
-              className="wall-btn bg-[#0E9594] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0d8685] sm:px-3.5 sm:py-1.5 sm:text-sm"
-            >
-              টাইমল্যাপ্স
-            </Link>
+            {timelapseEnabled ? (
+              <Link
+                href="/timelapse"
+                data-testid="timelapse-link"
+                className="wall-btn bg-[#0E9594] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#0d8685] sm:px-3.5 sm:py-1.5 sm:text-sm"
+              >
+                টাইমল্যাপ্স
+              </Link>
+            ) : null}
           </nav>
         </div>
 

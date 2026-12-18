@@ -797,8 +797,34 @@ describe("Identity, PNG validation, concurrency locking, daily limit & reports",
     expect(preservedComments).toHaveLength(1);
     expect(preservedComments[0].body).toBe("আপডেটেড মন্তব্য!");
 
+    // Stale expected_image_url on concurrent multi-tab edit is rejected with 409 EDIT_CONFLICT
+    const staleEditRes = await handleApiRequest(
+      new Request("http://test/api/tiles/edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Artist-Token": soloArtist.token },
+        body: JSON.stringify({
+          drawing_id: soloSub.result.tile.drawingId,
+          image: editPngDataUrl,
+          title: "পুরোনো ট্যাব থেকে ওভাররাইট",
+          expected_image_url: soloSub.result.tile.imageUrl,
+        }),
+      }),
+      env,
+      undefined,
+      store,
+    );
+    expect(staleEditRes.status).toBe(409);
+
+    // Admin can hide and re-enable Timelapse cleanly
+    await store.adminModerate("set_timelapse", { enabled: false });
+    const tlHidden = await store.getTimelapse();
+    expect(tlHidden.timelapseEnabled).toBe(false);
+    expect(tlHidden.totalDrawings).toBe(0);
+    await store.adminModerate("set_timelapse", { enabled: true });
+
     await store.adminModerate("set_theme", { theme: "bamboo" });
     const tlAfterTheme = await store.getTimelapse();
+    expect(tlAfterTheme.timelapseEnabled).toBe(true);
     expect(tlAfterTheme.theme).toBe("bamboo");
 
     expect(reactOutcome.stats.recommendedFreeSpot).toBeDefined();

@@ -433,18 +433,37 @@ test.describe("Ekta Deyal (একটা দেয়াল) Clean Flat Wall E2E 
     await pageC.getByTestId("admin-save-prompt-btn").click();
     await expect(pageC.getByText(/চ্যালেঞ্জ প্রম্পট দেয়ালে লাইভ সেট হয়েছে/)).toBeVisible({ timeout: 10_000 });
 
+    // Admin toggles Timelapse visibility OFF -> hidden on wall header & /timelapse shows disabled notice; then restores it
+    await pageC.getByTestId("admin-toggle-timelapse-btn").click();
+    await expect(pageC.getByTestId("admin-timelapse-status")).toContainText("লুকানো আছে", { timeout: 10_000 });
+
     await pageC.goto("/?x=1&y=0");
     await waitForWallReady(pageC);
     await expect(pageC.locator("main")).toHaveAttribute("data-wall-theme", "bamboo");
     await expect(pageC.locator('[data-tile-id="1,0"]')).toHaveAttribute("data-tile-hidden", "true");
     await expect(pageC.getByTestId("daily-status-pill")).toContainText("আজ আঁকা বাকি (৫/৫)");
     await expect(pageC.getByTestId("daily-prompt-banner")).toContainText("বৃষ্টি ও চা ☕");
+    await expect(pageC.getByTestId("timelapse-link")).toHaveCount(0);
 
-    // Timelapse inherits Admin-set bamboo theme
+    await pageC.goto("/timelapse");
+    await expect(pageC.getByTestId("timelapse-disabled-notice")).toBeVisible({ timeout: 10_000 });
+
+    await pageC.goto("/admin");
+    await expect(pageC.getByTestId("admin-toggle-timelapse-btn")).toBeVisible({ timeout: 10_000 });
+    await pageC.getByTestId("admin-toggle-timelapse-btn").click();
+    await expect(pageC.getByTestId("admin-timelapse-status")).toContainText("চালু আছে", { timeout: 10_000 });
+
+    // Timelapse inherits Admin-set bamboo theme when enabled
     await pageC.goto("/timelapse");
     await expect(pageC.locator("main")).toHaveAttribute("data-wall-theme", "bamboo");
     await pageC.goto("/?x=1&y=0");
     await waitForWallReady(pageC);
+    await expect(pageC.getByTestId("timelapse-link")).toBeVisible();
+
+    // Smooth trackpad pan & zoom on wall canvas
+    await pageC.mouse.move(pageC.viewportSize()!.width / 2, pageC.viewportSize()!.height / 2);
+    await pageC.mouse.wheel(30, 15);
+    await pageC.mouse.wheel(0, -120);
 
     // Hall of Fame button opens modal and shows reacted art leaderboard (note 1,0 was hidden, test modal opens cleanly)
     await pageC.getByTestId("hall-of-fame-btn").click();
