@@ -1159,8 +1159,10 @@ export function WallShell() {
   const [mobileSprint, setMobileSprint] = useState(false);
   const [showMobileNameEdit, setShowMobileNameEdit] = useState(false);
   const [chatInputFocused, setChatInputFocused] = useState(false);
-  const [keyboardInset, setKeyboardInset] = useState(0);
+  const [vvBox, setVvBox] = useState<{ top: number; height: number } | null>(null);
   const [isCompactViewport, setIsCompactViewport] = useState(false);
+  const chatInputFocusedRef = useRef(false);
+  chatInputFocusedRef.current = chatInputFocused;
   const [showHallOfFame, setShowHallOfFame] = useState(false);
   const [liveCommentPatch, setLiveCommentPatch] = useState<LiveCommentPatch | null>(null);
   const [onboardingStep, setOnboardingStep] = useState<number | null>(null);
@@ -2059,25 +2061,36 @@ export function WallShell() {
     };
   }, [studioCoord, selectedTile, showRecoveryModal, showRulesModal, showHallOfFame, ensureMoveLoop]);
 
-  // Track compact screen & soft keyboard height via visualViewport so mobile chat stays visible above the keyboard
+  // Pin root shell cleanly to window.visualViewport on mobile so iOS Safari never scrolls <header> off-screen or leaves a body gap above the keyboard
   useEffect(() => {
     if (typeof window === "undefined") return;
     const syncViewportMetrics = () => {
-      setIsCompactViewport(window.innerWidth < 640);
+      const compact = window.innerWidth < 640;
+      setIsCompactViewport(compact);
       const vv = window.visualViewport;
-      if (vv) {
-        const inset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
-        setKeyboardInset(inset > 80 ? inset : 0);
-      } else {
-        setKeyboardInset(0);
+      if (compact && vv) {
+        if (window.scrollY !== 0 || window.scrollX !== 0) {
+          window.scrollTo(0, 0);
+        }
+        const keyboardOrScrollActive = window.innerHeight - vv.height > 80 || vv.offsetTop > 0 || chatInputFocusedRef.current;
+        if (keyboardOrScrollActive) {
+          setVvBox({
+            top: Math.max(0, Math.round(vv.offsetTop)),
+            height: Math.max(220, Math.round(vv.height)),
+          });
+          return;
+        }
       }
+      setVvBox(null);
     };
     syncViewportMetrics();
     window.addEventListener("resize", syncViewportMetrics);
+    window.addEventListener("scroll", syncViewportMetrics, { passive: true });
     window.visualViewport?.addEventListener("resize", syncViewportMetrics);
     window.visualViewport?.addEventListener("scroll", syncViewportMetrics);
     return () => {
       window.removeEventListener("resize", syncViewportMetrics);
+      window.removeEventListener("scroll", syncViewportMetrics);
       window.visualViewport?.removeEventListener("resize", syncViewportMetrics);
       window.visualViewport?.removeEventListener("scroll", syncViewportMetrics);
     };
@@ -2086,22 +2099,42 @@ export function WallShell() {
   const focusAvatarForMobileKeyboard = useCallback(() => {
     const cur = myAvatarRef.current;
     if (!cur || typeof window === "undefined" || window.innerWidth >= 640) return;
-    if (keyboardPanTimerRef.current !== null) window.clearTimeout(keyboardPanTimerRef.current);
-    keyboardPanTimerRef.current = window.setTimeout(() => {
-      keyboardPanTimerRef.current = null;
+    if (window.scrollY !== 0 || window.scrollX !== 0) {
+      window.scrollTo(0, 0);
+    }
+    const centerOnClearStrip = () => {
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
+      const vv = window.visualViewport;
+      if (vv) {
+        setVvBox({
+          top: Math.max(0, Math.round(vv.offsetTop)),
+          height: Math.max(220, Math.round(vv.height)),
+        });
+      }
       const latest = myAvatarRef.current;
       if (!latest) return;
-      const vvHeight = window.visualViewport?.height ?? window.innerHeight;
-      const clearTop = 58;
-      const clearBottom = Math.max(clearTop + 90, vvHeight - 108);
-      const targetScreenY = (clearTop + clearBottom) / 2;
-      const offsetYFromCenter = targetScreenY - window.innerHeight / 2;
+      const vvHeight = vv?.height ?? window.innerHeight;
+      const clearTop = 54;
+      const clearBottom = Math.max(clearTop + 90, vvHeight - 92);
+      // Place avatar at ~62% of the clear strip so both avatar and its top speech bubble sit cleanly in view
+      const targetScreenY = clearTop + (clearBottom - clearTop) * 0.62;
+      const offsetYFromCenter = targetScreenY - vvHeight / 2;
       setCamera((prev) => ({
         ...prev,
         panX: -latest.x * prev.zoom,
         panY: -latest.y * prev.zoom + offsetYFromCenter,
       }));
-    }, 180);
+    };
+    if (keyboardPanTimerRef.current !== null) window.clearTimeout(keyboardPanTimerRef.current);
+    keyboardPanTimerRef.current = window.setTimeout(() => {
+      centerOnClearStrip();
+      keyboardPanTimerRef.current = window.setTimeout(() => {
+        keyboardPanTimerRef.current = null;
+        centerOnClearStrip();
+      }, 180);
+    }, 80);
   }, []);
 
   const hasActiveAvatarsOrChat = useMemo(() => {
@@ -2850,11 +2883,15 @@ export function WallShell() {
   const zoomPercent = Math.round(camera.zoom * 100);
   const canZoomOut = camera.zoom > MIN_ZOOM + 0.001;
   const canZoomIn = camera.zoom < MAX_ZOOM - 0.001;
-  const mobileKeyboardOpen = Boolean(showAvatarControls && showPencil && isCompactViewport && (chatInputFocused || keyboardInset > 100));
+  const mobileKeyboardOpen = Boolean(showAvatarControls && showPencil && isCompactViewport && chatInputFocused);
 
   return (
-    <main data-wall-theme={wallTheme} className="relative h-dvh w-screen overflow-hidden text-[#1F2430]">
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-20 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:p-4">
+    <main
+      data-wall-theme={wallTheme}
+      style={vvBox ? { top: `${vvBox.top}px`, height: `${vvBox.height}px` } : { top: 0, bottom: 0 }}
+      className="fixed inset-x-0 overflow-hidden text-[#1F2430]"
+    >
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:p-4">
         <div className="pointer-events-auto mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-1.5 rounded-2xl border-2 border-[#1F2430] bg-[#FFFDF8]/95 px-2.5 py-1.5 shadow-[4px_4px_0_#1F2430] backdrop-blur-xs sm:gap-2 sm:px-4 sm:py-2.5">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-3">
             <div className="flex items-center gap-1.5 sm:gap-2">
@@ -3049,10 +3086,7 @@ export function WallShell() {
         chatClock={chatClock}
       />
 
-      <div
-        style={{ bottom: keyboardInset > 0 ? `${keyboardInset}px` : undefined }}
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col gap-1.5 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:gap-2 sm:p-4"
-      >
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col gap-1.5 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:gap-2 sm:p-4">
       {showAvatarControls && showPencil ? (
         <div
           data-testid="avatar-control-bar"
@@ -3183,7 +3217,9 @@ export function WallShell() {
                 data-testid="close-chat-keyboard-btn"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
+                  chatInputFocusedRef.current = false;
                   setChatInputFocused(false);
+                  setVvBox(null);
                   chatInputRef.current?.blur();
                 }}
                 className="cursor-pointer rounded-lg border border-[#1F2430]/40 bg-[#FFF7E8] px-2 py-0.5 text-[11px] font-bold text-[#1F2430]"
@@ -3218,10 +3254,22 @@ export function WallShell() {
                 value={chatDraft}
                 onChange={(e) => setChatDraft(e.target.value)}
                 onFocus={() => {
+                  chatInputFocusedRef.current = true;
                   setChatInputFocused(true);
                   focusAvatarForMobileKeyboard();
                 }}
-                onBlur={() => setChatInputFocused(false)}
+                onBlur={() => {
+                  chatInputFocusedRef.current = false;
+                  setChatInputFocused(false);
+                  window.setTimeout(() => {
+                    if (!chatInputFocusedRef.current && window.visualViewport) {
+                      const vv = window.visualViewport;
+                      if (window.innerHeight - vv.height <= 80 && vv.offsetTop === 0) {
+                        setVvBox(null);
+                      }
+                    }
+                  }, 150);
+                }}
                 placeholder="💬 মেসেজ পাঠাও (১০ সেকেন্ড থাকবে)…"
                 className="min-w-0 flex-1 rounded-xl border border-[#1F2430]/40 bg-[#FFF7E8] px-2.5 py-1.5 text-base font-semibold focus:outline-none focus:ring-2 focus:ring-[#0E9594] sm:py-1 sm:text-xs"
               />
